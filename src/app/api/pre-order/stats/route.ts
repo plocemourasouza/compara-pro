@@ -7,7 +7,7 @@ import { preOrderScopeWhere } from "@/lib/services/pre-order-scope";
 type Bucket = { count: number; value: number };
 
 // Indicadores da lista de pedidos: total + por status (pendente/aprovado/
-// rejeitado), cada um com contagem e valor somado, no escopo do usuário.
+// rejeitado/parcial/cancelado), cada um com contagem e valor somado, no escopo do usuário.
 export async function GET() {
 	try {
 		const user = await requireAuth(["CLIENT", "REPRESENTATIVE", "ADMIN"]);
@@ -31,12 +31,24 @@ export async function GET() {
 			_sum: { totalAmount: true },
 		});
 
+		// Parcial entra no valor confirmado só com os itens atendidos (plano, item 1).
+		const accepted = await prisma.preOrderItem.aggregate({
+			where: {
+				status: "ACCEPTED",
+				deletedAt: null,
+				preOrder: { ...where, status: "PARTIAL" },
+			},
+			_sum: { totalPrice: true },
+		});
+
 		const empty = (): Bucket => ({ count: 0, value: 0 });
 		const stats = {
 			total: empty(),
 			pending: empty(), // ACTIVE
 			approved: empty(), // FINALIZED
 			rejected: empty(), // REJECTED
+			partial: empty(), // PARTIAL — value = accepted items only
+			cancelled: empty(), // CANCELLED
 		};
 		for (const g of groups) {
 			const bucket: Bucket = {
@@ -48,6 +60,12 @@ export async function GET() {
 			if (g.status === "ACTIVE") stats.pending = bucket;
 			else if (g.status === "FINALIZED") stats.approved = bucket;
 			else if (g.status === "REJECTED") stats.rejected = bucket;
+			else if (g.status === "PARTIAL") {
+				stats.partial = {
+					count: bucket.count,
+					value: Number(accepted._sum.totalPrice) || 0,
+				};
+			} else if (g.status === "CANCELLED") stats.cancelled = bucket;
 		}
 
 		return NextResponse.json(stats);

@@ -81,12 +81,83 @@ export interface ComparisonMetrics {
 	};
 }
 
+/**
+ * A stored comparison is still current only if it was computed strictly after
+ * the newest active supplier list and the newest carteira link. A tie
+ * recomputes: equal instants cannot prove the comparison saw that data.
+ */
+export function isComparisonFresh(
+	comparisonCreatedAt: Date,
+	latestSupplierListAt: Date | null,
+	latestCarteiraLinkAt: Date | null,
+): boolean {
+	const created = comparisonCreatedAt.getTime();
+	return [latestSupplierListAt, latestCarteiraLinkAt].every(
+		(at) => at === null || created > at.getTime(),
+	);
+}
+
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional static utility namespace with @cached decorator
 export class OptimizedProductMatcher {
 	private static readonly NAME_SIMILARITY_THRESHOLD = 0.7;
 	private static readonly FUZZY_SEARCH_THRESHOLD = 0.6;
 	private static readonly BATCH_SIZE = 50;
 	private static readonly MAX_FUZZY_RESULTS = 10;
+
+	/**
+	 * Return the latest comparison for the upload when it is still fresh,
+	 * otherwise compute a new one. Never creates a row when reusing.
+	 */
+	static async getOrCreateCurrentComparison(
+		clientUploadId: string,
+		clientId: string,
+		requestId?: string,
+	): Promise<{ comparisonId: string; reused: boolean }> {
+		const latest = await prisma.comparison.findFirst({
+			where: { clientUploadId, clientId },
+			orderBy: { createdAt: "desc" },
+			select: { id: true, createdAt: true },
+		});
+
+		if (latest) {
+			const links = await prisma.supplierClient.findMany({
+				where: { clientCompanyId: clientId },
+				select: { supplierCompanyId: true },
+			});
+			const [lists, linkAgg] = await Promise.all([
+				prisma.uploadHistory.aggregate({
+					where: {
+						companyId: { in: links.map((l) => l.supplierCompanyId) },
+						uploadType: "SUPPLIER_PRODUCTS",
+						isActive: true,
+						status: "COMPLETED",
+					},
+					_max: { processedAt: true },
+				}),
+				prisma.supplierClient.aggregate({
+					where: { clientCompanyId: clientId },
+					_max: { createdAt: true },
+				}),
+			]);
+
+			if (
+				isComparisonFresh(
+					latest.createdAt,
+					lists._max.processedAt,
+					linkAgg._max.createdAt,
+				)
+			) {
+				return { comparisonId: latest.id, reused: true };
+			}
+		}
+
+		const { comparisonId } = await OptimizedProductMatcher.createComparison(
+			clientUploadId,
+			clientId,
+			requestId,
+		);
+		return { comparisonId, reused: false };
+	}
 
 	/**
 	 * Create comparison with optimizations and comprehensive error handling
@@ -224,7 +295,9 @@ export class OptimizedProductMatcher {
 		clientId: string,
 		requestId?: string,
 	) {
-		const cacheKey = PriceCompareCache.keys.comparisonByUpload(uploadId);
+		const cacheKey = PriceCompareCache.keys.comparisonByUpload(
+			`${clientId}:${uploadId}`,
+		);
 		const cached = cache.comparisons.get(cacheKey);
 
 		if (cached) {

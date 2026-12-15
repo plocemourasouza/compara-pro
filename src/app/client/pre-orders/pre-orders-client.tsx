@@ -116,9 +116,11 @@ export default function PreOrdersClient({ user: _user }: PreOrdersClientProps) {
 								</SelectTrigger>
 								<SelectContent>
 									<SelectItem value="all">Todos os status</SelectItem>
-									<SelectItem value="ACTIVE">Pendente</SelectItem>
-									<SelectItem value="FINALIZED">Aprovado</SelectItem>
-									<SelectItem value="REJECTED">Rejeitado</SelectItem>
+									<SelectItem value="ACTIVE">Em análise</SelectItem>
+									<SelectItem value="FINALIZED">Confirmado</SelectItem>
+									<SelectItem value="REJECTED">Recusado</SelectItem>
+									<SelectItem value="PARTIAL">Parcial</SelectItem>
+									<SelectItem value="CANCELLED">Cancelado</SelectItem>
 									<SelectItem value="EXPIRED">Expirado</SelectItem>
 								</SelectContent>
 							</Select>

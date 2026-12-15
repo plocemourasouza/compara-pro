@@ -91,4 +91,31 @@ describe("mesa de comparação", () => {
 		);
 		expect(onSelectSupplier).toHaveBeenCalledWith("parafuso", "beta");
 	});
+
+	it("mostra Sem oferta e desabilita o checkbox quando não há oferta", () => {
+		render(
+			<ComparisonTable
+				suppliers={suppliers}
+				rows={[
+					{
+						id: "x",
+						name: "Item raro",
+						quantity: 1,
+						included: false,
+						offers: [],
+						bestPrice: null,
+						unmatched: true,
+					},
+				]}
+				onToggleIncluded={vi.fn()}
+				onQuantityChange={vi.fn()}
+				onSelectSupplier={vi.fn()}
+			/>,
+		);
+		expect(screen.getByText("Sem oferta")).toBeInTheDocument();
+		expect(screen.queryByText(/não encontrado/)).not.toBeInTheDocument();
+		expect(
+			screen.getByRole("checkbox", { name: "Incluir Item raro" }),
+		).toBeDisabled();
+	});
 });

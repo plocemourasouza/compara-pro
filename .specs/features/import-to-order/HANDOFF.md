@@ -1,0 +1,85 @@
+# Handoff — buyer import → comparison → order → delivery forecast
+
+Written 2026-12-14 at the end of a long session (context > 150k). Reader has ZERO context.
+Repo: /Users/paulosouza/Development/price-comparison-poc · dev server: `bun run dev` (port 3150) ·
+DB: Docker container `price-comparison-db` (OrbStack, `docker compose up -d`, host port 5435).
+
+## Done in the previous session (verified, pushed to main + dev, Vercel deployed)
+- 28b05c4 — buyer import (CLIENT_REQUIREMENTS) accepts Portuguese headers (`readClientRow` in src/lib/file-mapping.ts).
+- eb03e74 — buyer sheet: `Preço`/`Valor` used as target price when there is no `Preço Alvo`.
+- 88dca44 — Next.js 16.4.3 → 16.5.1 (security).
+- User confirmed IN PRODUCTION: supplier import of docs/lista-precos-representante.xlsx OK; buyer import of
+  docs/lista-precos-comprador.xlsx OK (both sheets untracked in docs/, 500 rows each).
+
+## The new request (user's words, translated)
+1. After the import finishes, the buyer must land on (or get access to) a screen showing their list with the
+   prices from the suppliers' CURRENT price lists. **Problem reported: that screen did not load after import.**
+2. Buyer can show/hide individual suppliers (columns).
+3. Buyer can tick which products they want to order.
+4. On confirming the selection, the system creates an order (Pedido) for the representative and tells the
+   buyer the order is "em análise".
+5. When the representative confirms the order in their area, they must provide a delivery forecast date.
+
+## What already exists (from a quick `find` — NOT yet read, verify before relying on it)
+- Buyer: src/app/client/compare/page.tsx, client/history/[id], client/pre-orders(+[id]), client/upload/upload-client.tsx
+  (success card shows counts only — no link/redirect to the comparison; likely gap for item 1).
+- APIs: api/compare, api/comparison/{create,[id],[id]/parecer,history}, api/pre-order/{create,create-batch,[id],bulk-action,list,stats}.
+- Representative area routes live under src/app/supplier/** (pre-orders, clients/[id]/indicacoes/[uploadId]).
+- FileProcessor already precomputes the comparison after a buyer import (OptimizedProductMatcher.createComparison).
+- Prisma: `enum PreOrderStatus { ACTIVE, FINALIZED, REJECTED }` — NO delivery-forecast field found on PreOrder
+  (item 5 needs a migration). Rule: PreOrder has exactly 1 representative + 1 client (representativeId from carteira).
+
+## Rules to honour (AGENTS.md / RULES.md / DESIGN.md)
+- On screen the object is "Pedido"; never "pré-pedido". Code/routes stay pre-order/PreOrder.
+- Comparison standard = landing desk: suppliers in columns, lowest price green, "Melhor oferta" column; buyer may pick a higher price.
+- shadcn shadows only; no orange. Commit + push to main AND dev after finishing.
+- TDD; full Vitest + Playwright (`BASE_URL=http://localhost:3150 --workers=1`).
+
+## Decisions from the user (grilling)
+- Q1 (2026-12-14): items from several suppliers → **one Pedido per representative**.
+
+- Q2 (2026-12-14): on confirmation the Pedido goes "Em análise" → "Confirmado"; buyer gets an in-app notification
+  with the forecast date, also shown on the order detail; optional representative note. **One forecast date per Pedido.**
+- Q3 (2026-12-14): representative may **reject** the Pedido — **reason is mandatory**.
+- Q4 (2026-12-14): representative may **accept partially**, choosing which items will be delivered
+  (forecast date still per Pedido).
+- Q5 (2026-12-14): non-accepted items stay in the same Pedido marked **"Não atendido"** (optional reason),
+  visible to the buyer on the order detail; buyer may re-order them from the comparison screen (new Pedido).
+  No automatic re-routing.
+- Q6 (2026-12-14): when the buyer import completes, **redirect straight to the comparison screen** (no
+  intermediate result card). Import row errors, if any, must still be surfaced there (e.g. a banner).
+- Q7 (2026-12-14): hiding a supplier also **removes it from the "Melhor oferta" calculation** (recomputed over
+  visible suppliers only). Visibility is per comparison, not a saved global preference.
+- Q8 (2026-12-14): ticking a product preselects the "Melhor oferta" supplier (green); buyer switches by clicking
+  another supplier's price in the same row. Quantity comes from the sheet and is editable before confirming.
+  "Marcar todos" ticks all visible products, each at its best offer.
+
+## Still open (ask in the new session, one at a time)
+- ~~Representative notified of new Pedido?~~ RESOLVED: already exists (pre-order-service.ts:142 on create;
+  :320 notifies the client on status change) — reuse.
+- ~~Buyer cancel?~~ RESOLVED Q9 (2026-12-14): buyer may cancel while "Em análise" (representative has not
+  answered yet); not after confirmed/rejected/partial. Cancelling notifies the representative; reason optional.
+- ~~No-offer products?~~ RESOLVED Q10 (2026-12-14): shown as **"Sem oferta"**, checkbox disabled, sorted last;
+  header summary ("480 com oferta · 20 sem oferta") with a filter to show only them.
+
+Grilling closed — all open questions resolved.
+
+## REVISION after planning (2026-12-14) — supersedes Q1
+- Q1' : keep **one Pedido per SUPPLIER** (current schema, PreOrder.supplierId required). The buyer submits the
+  whole selection in **one action**; the system creates one Pedido per supplier, each landing in the
+  representative's area. No change to the PreOrder↔supplier relation. Planner's D-1 (supplierId optional +
+  per-item supplier) is DROPPED; plan.md must be revised accordingly (T-11/T-12 dashboard rework likely gone).
+- D-2 (2026-12-14, user approved): ADDITIVE schema changes allowed — PreOrder delivery forecast date,
+  rejection reason; PreOrderItem status ("Não atendido") + optional reason; PreOrderStatus gains Cancelado and
+  Parcial (or equivalent). Nothing removed or retyped; existing rows stay valid. Versioned migration (runs on
+  prod via Vercel build on push — ask before pushing). Do NOT store these in `notes`.
+- D-3 (2026-12-14): representative visibility unchanged (sees Pedidos of suppliers they represent) — moot under Q1'.
+- D-4 (2026-12-14): comparison opens with **nothing ticked** (changes compare-client.tsx:178-182); "Marcar todos" +
+  row ticks; "Solicitar pedido" button shows the selected-item count.
+- E2E specs asserting old labels / approve-without-date are updated as a requirement change (allowed).
+
+## Suggested next steps
+1. Reproduce item 1 locally (import as comprador@demo.com, see what the buyer can reach) — find the real gap.
+2. Grill the user, one question at a time: does an order with items from several suppliers become one Pedido
+   per representative? Does "confirmar" map to FINALIZED? Should the buyer get a notification with the forecast date?
+3. Spec → plan (Canvas) → approve → implement in waves.

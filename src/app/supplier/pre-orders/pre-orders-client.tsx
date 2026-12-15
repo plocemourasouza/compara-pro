@@ -111,11 +111,9 @@ export default function PreOrdersClient({ user }: PreOrdersClientProps) {
 	return (
 		<div className="flex min-h-0 flex-1 flex-col gap-6">
 			<div>
-				<h1 className="text-2xl font-bold tracking-tight">
-					Pedidos recebidos
-				</h1>
+				<h1 className="text-2xl font-bold tracking-tight">Pedidos recebidos</h1>
 				<p className="text-muted-foreground">
-					Olá {user.name} — aprove ou rejeite os pedidos dos compradores.
+					Olá {user.name} — responda aos pedidos dos compradores.
 				</p>
 			</div>
 
@@ -127,20 +125,20 @@ export default function PreOrdersClient({ user }: PreOrdersClientProps) {
 					hint={stats ? formatters.currency(stats.total.value) : undefined}
 				/>
 				<StatCard
-					title="Pendentes"
+					title="Em análise"
 					icon={Clock}
 					value={stats ? stats.pending.count.toLocaleString("pt-BR") : "—"}
 					hint={stats ? formatters.currency(stats.pending.value) : undefined}
 				/>
 				<StatCard
-					title="Aprovados"
+					title="Confirmados"
 					icon={CheckCircle2}
 					iconClassName="text-success"
 					value={stats ? stats.approved.count.toLocaleString("pt-BR") : "—"}
 					hint={stats ? formatters.currency(stats.approved.value) : undefined}
 				/>
 				<StatCard
-					title="Rejeitados"
+					title="Recusados"
 					icon={XCircle}
 					iconClassName="text-destructive"
 					value={stats ? stats.rejected.count.toLocaleString("pt-BR") : "—"}
@@ -171,9 +169,11 @@ export default function PreOrdersClient({ user }: PreOrdersClientProps) {
 									</SelectTrigger>
 									<SelectContent>
 										<SelectItem value="all">Todos os status</SelectItem>
-										<SelectItem value="ACTIVE">Pendente</SelectItem>
-										<SelectItem value="FINALIZED">Aprovado</SelectItem>
-										<SelectItem value="REJECTED">Rejeitado</SelectItem>
+										<SelectItem value="ACTIVE">Em análise</SelectItem>
+										<SelectItem value="FINALIZED">Confirmado</SelectItem>
+										<SelectItem value="REJECTED">Recusado</SelectItem>
+										<SelectItem value="PARTIAL">Parcial</SelectItem>
+										<SelectItem value="CANCELLED">Cancelado</SelectItem>
 										<SelectItem value="EXPIRED">Expirado</SelectItem>
 									</SelectContent>
 								</Select>

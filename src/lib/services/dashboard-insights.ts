@@ -174,6 +174,78 @@ function emptyLeaderboards(): LeaderboardsData {
 	return { topRepresentatives: [], topClients: [], topSuppliers: [] };
 }
 
+type PartialAcceptedRow = {
+	totalPrice: number;
+	preOrder: { supplierId: string; clientId: string };
+};
+
+/** Itens ATENDIDOS de Pedidos Parciais: só eles contam como valor confirmado. */
+function fetchPartialAccepted(
+	preOrderWhere: Prisma.PreOrderWhereInput,
+): Promise<PartialAcceptedRow[]> {
+	return prisma.preOrderItem.findMany({
+		where: {
+			status: "ACCEPTED",
+			deletedAt: null,
+			preOrder: { ...preOrderWhere, status: "PARTIAL" },
+		},
+		select: {
+			totalPrice: true,
+			preOrder: { select: { supplierId: true, clientId: true } },
+		},
+	});
+}
+
+function sumPartial(rows: PartialAcceptedRow[]): number {
+	return rows.reduce((sum, r) => sum + (Number(r.totalPrice) || 0), 0);
+}
+
+/** Soma o valor atendido dos Parciais ao groupBy de FINALIZED, reordena e limita. */
+function mergePartialTotals<K extends "supplierId" | "clientId">(
+	key: K,
+	raw: Array<Record<K, string> & { _sum: { totalAmount: number | null } }>,
+	partial: PartialAcceptedRow[],
+	limit?: number,
+): Array<Record<K, string> & { _sum: { totalAmount: number } }> {
+	const totals = new Map<string, number>();
+	for (const r of raw) {
+		totals.set(
+			r[key],
+			(totals.get(r[key]) ?? 0) + (Number(r._sum.totalAmount) || 0),
+		);
+	}
+	for (const r of partial) {
+		const id = r.preOrder[key];
+		totals.set(id, (totals.get(id) ?? 0) + (Number(r.totalPrice) || 0));
+	}
+	const merged = [...totals.entries()]
+		.sort((a, b) => b[1] - a[1])
+		.map(
+			([id, total]) =>
+				({ [key]: id, _sum: { totalAmount: total } }) as Record<K, string> & {
+					_sum: { totalAmount: number };
+				},
+		);
+	return limit === undefined ? merged : merged.slice(0, limit);
+}
+
+/** Itens confirmados para economia: Confirmados + atendidos de Parciais. */
+function confirmedItemsWhere(
+	preOrderWhere: Prisma.PreOrderWhereInput,
+): Prisma.PreOrderItemWhereInput {
+	return {
+		baselinePrice: { not: null },
+		deletedAt: null,
+		OR: [
+			{ preOrder: { ...preOrderWhere, status: "FINALIZED" } },
+			{
+				status: "ACCEPTED",
+				preOrder: { ...preOrderWhere, status: "PARTIAL" },
+			},
+		],
+	};
+}
+
 /** Reduz itens finalizados (baseline − preço) × qtd via helper único de economia. */
 function sumFinalizedSavings(
 	items: Array<{
@@ -291,9 +363,9 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		lowConfidenceCount,
 		pendingLinkRequests,
 		agingLinkRequests,
-		finalizedBySupplier,
+		finalizedBySupplierBase,
 		repLinks,
-		topClientsRaw,
+		topClientsBase,
 		uploadsTotal,
 		uploadsFailed,
 		errorRowsAgg,
@@ -305,6 +377,7 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		activePoClients,
 		activePoSuppliers,
 		activePoItems,
+		partialAccepted,
 	] = await Promise.all([
 		prisma.uploadHistory.count({
 			where: { uploadType: "CLIENT_REQUIREMENTS" },
@@ -322,10 +395,7 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 			where: { status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.findMany({
-			where: {
-				preOrder: { status: "FINALIZED" },
-				baselinePrice: { not: null },
-			},
+			where: confirmedItemsWhere({}),
 			select: { baselinePrice: true, price: true, quantity: true },
 		}),
 		prisma.comparison.aggregate({
@@ -358,8 +428,6 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 			by: ["clientId"],
 			_sum: { totalAmount: true },
 			where: { status: "FINALIZED" },
-			orderBy: { _sum: { totalAmount: "desc" } },
-			take: LEADERBOARD_SIZE,
 		}),
 		prisma.uploadHistory.count(),
 		prisma.uploadHistory.count({ where: { status: "FAILED" } }),
@@ -387,11 +455,25 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 			where: { status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.count({ where: { preOrder: { status: "ACTIVE" } } }),
+		fetchPartialAccepted({}),
 	]);
 
-	const statusCount = (s: "ACTIVE" | "FINALIZED" | "REJECTED") =>
+	const finalizedBySupplier = mergePartialTotals(
+		"supplierId",
+		finalizedBySupplierBase,
+		partialAccepted,
+	);
+	const topClientsRaw = mergePartialTotals(
+		"clientId",
+		topClientsBase,
+		partialAccepted,
+		LEADERBOARD_SIZE,
+	);
+
+	const statusCount = (s: "ACTIVE" | "FINALIZED" | "PARTIAL" | "REJECTED") =>
 		preOrdersByStatus.find((p) => p.status === s)?._count.status || 0;
 	const finalized = statusCount("FINALIZED");
+	const partial = statusCount("PARTIAL");
 	const rejected = statusCount("REJECTED");
 	const active = statusCount("ACTIVE");
 
@@ -474,9 +556,11 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		trend,
 		gmv: {
 			totalPreOrderValue: Number(gmvTotal._sum.totalAmount) || 0,
-			finalizedValue: Number(gmvFinalized._sum.totalAmount) || 0,
+			finalizedValue:
+				(Number(gmvFinalized._sum.totalAmount) || 0) +
+				sumPartial(partialAccepted),
 			openValue: Number(gmvOpen._sum.totalAmount) || 0,
-			approvalRatePct: pct(finalized, finalized + rejected),
+			approvalRatePct: pct(finalized + partial, finalized + partial + rejected),
 		},
 		savings: { finalizedSavings, itemsWithBaseline: savingsItems.length },
 		matching: {
@@ -560,8 +644,8 @@ async function buildRepresentativeInsights(
 		lowConfidenceCount,
 		pendingLinkRequests,
 		agingLinkRequests,
-		topSuppliersRaw,
-		topClientsRaw,
+		topSuppliersBase,
+		topClientsBase,
 		uploadsTotal,
 		uploadsFailed,
 		errorRowsAgg,
@@ -576,6 +660,7 @@ async function buildRepresentativeInsights(
 		supplierBars,
 		demandItems,
 		coveredDemandItems,
+		partialAccepted,
 	] = await Promise.all([
 		prisma.uploadHistory.count({
 			where: {
@@ -605,11 +690,7 @@ async function buildRepresentativeInsights(
 			where: { ...supplierWhere, status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.findMany({
-			where: {
-				preOrder: { ...supplierWhere, status: "FINALIZED" },
-				baselinePrice: { not: null },
-				deletedAt: null,
-			},
+			where: confirmedItemsWhere(supplierWhere),
 			select: { baselinePrice: true, price: true, quantity: true },
 		}),
 		prisma.comparisonMatch.groupBy({
@@ -634,15 +715,11 @@ async function buildRepresentativeInsights(
 			by: ["supplierId"],
 			_sum: { totalAmount: true },
 			where: { ...supplierWhere, status: "FINALIZED" },
-			orderBy: { _sum: { totalAmount: "desc" } },
-			take: LEADERBOARD_SIZE,
 		}),
 		prisma.preOrder.groupBy({
 			by: ["clientId"],
 			_sum: { totalAmount: true },
 			where: { ...supplierWhere, status: "FINALIZED" },
-			orderBy: { _sum: { totalAmount: "desc" } },
-			take: LEADERBOARD_SIZE,
 		}),
 		prisma.uploadHistory.count({ where: { companyId: { in: ids } } }),
 		prisma.uploadHistory.count({
@@ -700,11 +777,26 @@ async function buildRepresentativeInsights(
 				},
 			},
 		}),
+		fetchPartialAccepted(supplierWhere),
 	]);
 
-	const statusCount = (s: "ACTIVE" | "FINALIZED" | "REJECTED") =>
+	const topSuppliersRaw = mergePartialTotals(
+		"supplierId",
+		topSuppliersBase,
+		partialAccepted,
+		LEADERBOARD_SIZE,
+	);
+	const topClientsRaw = mergePartialTotals(
+		"clientId",
+		topClientsBase,
+		partialAccepted,
+		LEADERBOARD_SIZE,
+	);
+
+	const statusCount = (s: "ACTIVE" | "FINALIZED" | "PARTIAL" | "REJECTED") =>
 		preOrdersByStatus.find((p) => p.status === s)?._count.status || 0;
 	const finalized = statusCount("FINALIZED");
+	const partial = statusCount("PARTIAL");
 	const rejected = statusCount("REJECTED");
 	const active = statusCount("ACTIVE");
 
@@ -745,9 +837,11 @@ async function buildRepresentativeInsights(
 		trend: [...trendMap.values()],
 		gmv: {
 			totalPreOrderValue: Number(gmvTotal._sum.totalAmount) || 0,
-			finalizedValue: Number(gmvFinalized._sum.totalAmount) || 0,
+			finalizedValue:
+				(Number(gmvFinalized._sum.totalAmount) || 0) +
+				sumPartial(partialAccepted),
 			openValue: Number(gmvOpen._sum.totalAmount) || 0,
-			approvalRatePct: pct(finalized, finalized + rejected),
+			approvalRatePct: pct(finalized + partial, finalized + partial + rejected),
 		},
 		savings: { finalizedSavings, itemsWithBaseline: savingsItems.length },
 		matching: {
@@ -840,12 +934,13 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 		lowConfidenceCount,
 		pendingLinkRequests,
 		comparisonsNotConverted,
-		topSuppliersRaw,
+		topSuppliersBase,
 		uploadsTotal,
 		uploadsFailed,
 		errorRowsAgg,
 		uploadRows,
 		preOrderRows,
+		partialAccepted,
 	] = await Promise.all([
 		prisma.uploadHistory.count({
 			where: { companyId: cid, uploadType: "CLIENT_REQUIREMENTS" },
@@ -870,11 +965,7 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 			where: { ...clientWhere, status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.findMany({
-			where: {
-				preOrder: { ...clientWhere, status: "FINALIZED" },
-				baselinePrice: { not: null },
-				deletedAt: null,
-			},
+			where: confirmedItemsWhere(clientWhere),
 			select: { baselinePrice: true, price: true, quantity: true },
 		}),
 		prisma.comparison.findMany({
@@ -902,8 +993,6 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 			by: ["supplierId"],
 			_sum: { totalAmount: true },
 			where: { ...clientWhere, status: "FINALIZED" },
-			orderBy: { _sum: { totalAmount: "desc" } },
-			take: LEADERBOARD_SIZE,
 		}),
 		prisma.uploadHistory.count({ where: { companyId: cid } }),
 		prisma.uploadHistory.count({ where: { companyId: cid, status: "FAILED" } }),
@@ -919,11 +1008,20 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 			where: { ...clientWhere, createdAt: { gte: windowStart } },
 			select: { createdAt: true },
 		}),
+		fetchPartialAccepted(clientWhere),
 	]);
 
-	const statusCount = (s: "ACTIVE" | "FINALIZED" | "REJECTED") =>
+	const topSuppliersRaw = mergePartialTotals(
+		"supplierId",
+		topSuppliersBase,
+		partialAccepted,
+		LEADERBOARD_SIZE,
+	);
+
+	const statusCount = (s: "ACTIVE" | "FINALIZED" | "PARTIAL" | "REJECTED") =>
 		preOrdersByStatus.find((p) => p.status === s)?._count.status || 0;
 	const finalized = statusCount("FINALIZED");
+	const partial = statusCount("PARTIAL");
 	const rejected = statusCount("REJECTED");
 	const active = statusCount("ACTIVE");
 
@@ -981,9 +1079,11 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 		trend: [...trendMap.values()],
 		gmv: {
 			totalPreOrderValue: Number(gmvTotal._sum.totalAmount) || 0,
-			finalizedValue: Number(gmvFinalized._sum.totalAmount) || 0,
+			finalizedValue:
+				(Number(gmvFinalized._sum.totalAmount) || 0) +
+				sumPartial(partialAccepted),
 			openValue: Number(gmvOpen._sum.totalAmount) || 0,
-			approvalRatePct: pct(finalized, finalized + rejected),
+			approvalRatePct: pct(finalized + partial, finalized + partial + rejected),
 		},
 		savings: {
 			finalizedSavings,

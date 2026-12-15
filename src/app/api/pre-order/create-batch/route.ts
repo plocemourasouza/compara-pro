@@ -22,11 +22,15 @@ export async function POST(request: NextRequest) {
 			);
 		}
 
-		const preOrderIds = await PreOrderService.createPreOrdersBatch(
+		const preOrders = await PreOrderService.createPreOrdersBatch(
 			parsed.data,
 			user.company.id,
 		);
-		return NextResponse.json({ success: true, preOrderIds });
+		return NextResponse.json({
+			success: true,
+			preOrderIds: preOrders.map((p) => p.id),
+			preOrders,
+		});
 	} catch (error) {
 		if (error instanceof AuthError) {
 			return NextResponse.json(

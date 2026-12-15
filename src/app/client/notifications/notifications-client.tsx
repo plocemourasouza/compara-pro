@@ -35,6 +35,8 @@ interface NotificationItem {
 const ICONS: Record<string, typeof Bell> = {
 	PRE_ORDER_CREATED: ShoppingCart,
 	PRE_ORDER_APPROVED: CheckCircle2,
+	PRE_ORDER_PARTIAL: CheckCircle2,
+	PRE_ORDER_CANCELLED: XCircle,
 	PRE_ORDER_REJECTED: XCircle,
 	UPLOAD_COMPLETED: CheckCircle2,
 	UPLOAD_FAILED: FileWarning,

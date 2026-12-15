@@ -2,9 +2,28 @@
 
 import type { ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
+import {
+	PRE_ORDER_STATUS_BADGE,
+	PRE_ORDER_STATUS_LABEL,
+} from "@/lib/pre-order-status";
 import { formatters } from "@/lib/utils/masks";
 
-export type PreOrderStatus = "ACTIVE" | "FINALIZED" | "REJECTED" | "EXPIRED";
+export type PreOrderStatus =
+	| "ACTIVE"
+	| "FINALIZED"
+	| "REJECTED"
+	| "PARTIAL"
+	| "CANCELLED"
+	| "EXPIRED";
+
+const STATUSES: PreOrderStatus[] = [
+	"ACTIVE",
+	"FINALIZED",
+	"REJECTED",
+	"PARTIAL",
+	"CANCELLED",
+	"EXPIRED",
+];
 
 export interface PreOrder {
 	id: string;
@@ -15,6 +34,13 @@ export interface PreOrder {
 	createdAt: string;
 	respondedAt?: string | null;
 	notes?: string;
+	deliveryForecast?: string | null;
+	rejectionReason?: string | null;
+	responseNote?: string | null;
+	cancelReason?: string | null;
+	cancelledAt?: string | null;
+	acceptedAmount?: number | null;
+	clientUploadId?: string | null;
 	client: { id: string; name: string };
 	supplier: { id: string; name: string };
 	representative?: { name: string } | null;
@@ -29,20 +55,19 @@ export interface PreOrderItem {
 	price: number;
 	totalPrice: number;
 	baselinePrice?: number | null;
+	status?: "PENDING" | "ACCEPTED" | "NOT_FULFILLED";
+	notFulfilledReason?: string | null;
 }
 
-export const PRE_ORDER_STATUS: Record<
-	PreOrderStatus,
-	{ label: string; className: string }
-> = {
-	ACTIVE: { label: "Pendente", className: "bg-primary/10 text-primary" },
-	FINALIZED: { label: "Aprovado", className: "bg-success/10 text-success" },
-	REJECTED: {
-		label: "Rejeitado",
-		className: "bg-destructive/10 text-destructive",
-	},
-	EXPIRED: { label: "Expirado", className: "bg-muted text-muted-foreground" },
-};
+export const PRE_ORDER_STATUS = Object.fromEntries(
+	STATUSES.map((status) => [
+		status,
+		{
+			label: PRE_ORDER_STATUS_LABEL[status] ?? status,
+			className: PRE_ORDER_STATUS_BADGE[status] ?? "",
+		},
+	]),
+) as Record<PreOrderStatus, { label: string; className: string }>;
 
 export function getPreOrderColumns(opts?: {
 	representative?: boolean;

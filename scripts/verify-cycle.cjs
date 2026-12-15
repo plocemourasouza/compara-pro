@@ -87,7 +87,13 @@ const sign = (id) =>
 	const appr = await fetch(`${B}/api/pre-order/bulk-action`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Cookie: supCookie },
-		body: JSON.stringify({ preOrderIds: [poId], action: "APPROVE" }),
+		body: JSON.stringify({
+			preOrderIds: [poId],
+			action: "APPROVE",
+			deliveryForecast: new Date(Date.now() + 86400000)
+				.toISOString()
+				.slice(0, 10),
+		}),
 	});
 	const aj = await appr.json();
 	console.log("5) approve:", appr.status, JSON.stringify(aj).slice(0, 120));

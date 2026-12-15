@@ -191,6 +191,11 @@ model PreOrder {
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
   respondedAt  DateTime?
+  deliveryForecast DateTime? @db.Date
+  rejectionReason  String?
+  responseNote     String?
+  cancelReason     String?
+  cancelledAt      DateTime?
   deletedAt    DateTime?
 
   @@map("pre_orders")
@@ -208,6 +213,8 @@ model PreOrderItem {
   price      Float
   totalPrice Float
   baselinePrice Float? // preço-alvo do cliente no momento do pré-pedido (base p/ economia)
+  status     PreOrderItemStatus @default(PENDING)
+  notFulfilledReason String?
   createdAt  DateTime         @default(now())
   updatedAt  DateTime         @updatedAt
   deletedAt  DateTime?
@@ -239,6 +246,14 @@ enum PreOrderStatus {
   ACTIVE
   FINALIZED
   REJECTED
+  PARTIAL
+  CANCELLED
+}
+
+enum PreOrderItemStatus {
+  PENDING
+  ACCEPTED
+  NOT_FULFILLED
 }
 
 // New models for enhanced functionality
@@ -390,6 +405,8 @@ enum NotificationType {
   PRE_ORDER_CREATED
   PRE_ORDER_APPROVED
   PRE_ORDER_REJECTED
+  PRE_ORDER_PARTIAL
+  PRE_ORDER_CANCELLED
   UPLOAD_COMPLETED
   UPLOAD_FAILED
   PRICE_ALERT

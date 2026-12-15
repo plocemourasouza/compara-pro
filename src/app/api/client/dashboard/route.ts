@@ -29,6 +29,7 @@ export async function GET() {
 			savingsRows,
 			preOrdersByStatus,
 			approvedSum,
+			partialAcceptedSum,
 			suppliersCount,
 			recent,
 			latestComparison,
@@ -50,6 +51,15 @@ export async function GET() {
 			prisma.preOrder.aggregate({
 				where: { clientId: companyId, status: "FINALIZED" },
 				_sum: { totalAmount: true },
+			}),
+			// Parcial: só o valor dos itens atendidos entra no confirmado.
+			prisma.preOrderItem.aggregate({
+				where: {
+					status: "ACCEPTED",
+					deletedAt: null,
+					preOrder: { clientId: companyId, status: "PARTIAL" },
+				},
+				_sum: { totalPrice: true },
 			}),
 			prisma.supplierClient.count({ where: { clientCompanyId: companyId } }),
 			prisma.preOrder.findMany({
@@ -159,9 +169,11 @@ export async function GET() {
 				comparisons,
 				preOrders: {
 					pending: count("ACTIVE"),
-					approved: count("FINALIZED"),
+					approved: count("FINALIZED") + count("PARTIAL"),
 					rejected: count("REJECTED"),
-					totalValue: Number(approvedSum._sum?.totalAmount) || 0,
+					totalValue:
+						(Number(approvedSum._sum?.totalAmount) || 0) +
+						(Number(partialAcceptedSum._sum?.totalPrice) || 0),
 				},
 				estimatedSavings,
 				suppliers: suppliersCount,

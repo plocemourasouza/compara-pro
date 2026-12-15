@@ -12,7 +12,7 @@ import {
 	XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import ParecerPanel from "@/components/compare/parecer-panel";
 import {
@@ -34,8 +34,25 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import {
+	bestVisibleOffer,
+	chooseOffer,
+	initialSelection,
+	markAll,
+	offerSummary,
+	type RowSelection,
+	reconcileHidden,
+	type SelectionMap,
+	type SelectionRow,
+	selectedCount,
+	sortNoOfferLast,
+	toggleRow,
+	unmarkAll,
+} from "@/lib/compare-selection";
 import { formatCurrency } from "@/lib/format";
 import { calcTotalSavings } from "@/lib/savings";
+import { ImportErrorsBanner } from "./import-errors-banner";
+import { SupplierVisibilityMenu } from "./supplier-visibility-menu";
 
 type User = {
 	id: string;
@@ -101,11 +118,7 @@ interface SupplierMatch {
 	supplier: SupplierInfo;
 }
 
-interface Selection {
-	included: boolean;
-	supplierId: string;
-	quantity: number;
-}
+type Selection = RowSelection;
 
 interface GroupSummary {
 	supplierId: string;
@@ -116,11 +129,37 @@ interface GroupSummary {
 
 interface CompareClientProps {
 	user: User;
+	initialUploadId?: string;
 }
 
-export default function CompareClient({ user: _user }: CompareClientProps) {
+function toSelectionRow(match: Match): SelectionRow {
+	return {
+		id: match.id,
+		quantity: match.clientProduct.quantity,
+		offers: match.supplierMatches.map((offer) => ({
+			supplierId: offer.supplier.id,
+			supplierName: offer.supplier.name,
+			price: offer.price,
+		})),
+	};
+}
+
+type SubmittedPreOrder = {
+	id: string;
+	supplierId: string;
+	supplierName: string;
+	itemCount: number;
+	totalAmount: number;
+};
+
+export default function CompareClient({
+	user: _user,
+	initialUploadId,
+}: CompareClientProps) {
 	const [uploads, setUploads] = useState<Upload[]>([]);
-	const [selectedUpload, setSelectedUpload] = useState<string>("");
+	const [selectedUpload, setSelectedUpload] = useState<string>(
+		initialUploadId ?? "",
+	);
 	const [comparison, setComparison] = useState<Comparison | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -128,9 +167,11 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 	const [filterType, setFilterType] = useState<"ALL" | "MATCHED" | "UNMATCHED">(
 		"ALL",
 	);
-	const [selections, setSelections] = useState<Record<string, Selection>>({});
+	const [selections, setSelections] = useState<SelectionMap>({});
+	const [hidden, setHidden] = useState<Set<string>>(new Set());
 	const [notes, setNotes] = useState("");
 	const [confirming, setConfirming] = useState(false);
+	const [submitted, setSubmitted] = useState<SubmittedPreOrder[]>([]);
 	const [manualMatchDialog, setManualMatchDialog] = useState<{
 		open: boolean;
 		clientProduct?: ClientProduct;
@@ -139,6 +180,14 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: mount-only fetch
 	useEffect(() => {
 		fetchUploads();
+	}, []);
+
+	const autoLoaded = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: mount-only auto-load
+	useEffect(() => {
+		if (!initialUploadId || autoLoaded.current) return;
+		autoLoaded.current = true;
+		void createComparison(initialUploadId, true);
 	}, []);
 
 	async function fetchUploads() {
@@ -166,36 +215,21 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 	}
 
 	function initSelections(matches: Match[]) {
-		const next: Record<string, Selection> = {};
-		for (const m of matches) {
-			if (m.supplierMatches.length === 0) continue;
-			let best: SupplierMatch | undefined;
-			for (const sm of m.supplierMatches) {
-				if (!best || sm.price < best.price) best = sm;
-			}
-			if (best) {
-				const listed = m.clientProduct.quantity;
-				next[m.id] = {
-					included: true,
-					supplierId: best.supplier.id,
-					quantity: listed && listed > 0 ? listed : 1,
-				};
-			}
-		}
-		setSelections(next);
+		setSelections(initialSelection(matches.map(toSelectionRow)));
 	}
 
-	const createComparison = async () => {
-		if (!selectedUpload) return;
+	const createComparison = async (uploadId = selectedUpload, reuse = false) => {
+		if (!uploadId) return;
 		setLoading(true);
 		setError(null);
 		setComparison(null);
+		setHidden(new Set());
 		setNotes("");
 		try {
 			const createResponse = await fetch("/api/comparison/create", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ uploadId: selectedUpload }),
+				body: JSON.stringify(reuse ? { uploadId, reuse: true } : { uploadId }),
 			});
 			if (!createResponse.ok) {
 				const errorData = await createResponse.json();
@@ -227,6 +261,15 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 		});
 	};
 
+	const selectionRows: Array<SelectionRow & { match: Match }> = (
+		comparison?.matches ?? []
+	).map((match) => ({ ...toSelectionRow(match), match }));
+
+	const changeHidden = (next: Set<string>) => {
+		setHidden(next);
+		setSelections((prev) => reconcileHidden(prev, selectionRows, next));
+	};
+
 	const getMatchTypeLabel = (type: string) => {
 		switch (type) {
 			case "SKU":
@@ -250,12 +293,18 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 					match.clientProduct.code?.toLowerCase().includes(searchLower);
 				if (!matchesSearch) return false;
 			}
-			if (filterType === "MATCHED" && match.supplierMatches.length === 0)
-				return false;
-			if (filterType === "UNMATCHED" && match.supplierMatches.length > 0)
-				return false;
+			const hasOffer =
+				bestVisibleOffer(toSelectionRow(match).offers, hidden) !== null;
+			if (filterType === "MATCHED" && !hasOffer) return false;
+			if (filterType === "UNMATCHED" && hasOffer) return false;
 			return true;
 		}) || [];
+	const orderedMatches = sortNoOfferLast(
+		filteredMatches.map((match) => ({ ...toSelectionRow(match), match })),
+		hidden,
+	).map((row) => row.match);
+	const summary = offerSummary(selectionRows, hidden);
+	const tickedCount = selectedCount(selections);
 
 	const handleManualMatch = (clientProduct: ClientProduct) => {
 		setManualMatchDialog({ open: true, clientProduct });
@@ -297,7 +346,7 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 		}
 	};
 
-	const comparisonSuppliers: ComparisonSupplierColumn[] = comparison
+	const allSuppliers: ComparisonSupplierColumn[] = comparison
 		? [...comparison.matches]
 				.flatMap((match) =>
 					match.supplierMatches.map((offer) => offer.supplier),
@@ -308,8 +357,9 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 				)
 				.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
 		: [];
+	const comparisonSuppliers = allSuppliers.filter((s) => !hidden.has(s.id));
 
-	const comparisonRows: ComparisonTableRow[] = filteredMatches.map((match) => {
+	const comparisonRows: ComparisonTableRow[] = orderedMatches.map((match) => {
 		const selection = selections[match.id];
 		const product = match.clientProduct;
 		const meta = [
@@ -320,6 +370,10 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 		]
 			.filter(Boolean)
 			.join(" · ");
+		const visibleOffers = match.supplierMatches.filter(
+			(offer) => !hidden.has(offer.supplier.id),
+		);
+		const best = bestVisibleOffer(toSelectionRow(match).offers, hidden);
 		return {
 			id: match.id,
 			name: product.name,
@@ -328,13 +382,13 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 				selection?.quantity ??
 				(product.quantity && product.quantity > 0 ? product.quantity : 1),
 			included: selection?.included ?? false,
-			offers: match.supplierMatches.map((offer) => ({
+			offers: visibleOffers.map((offer) => ({
 				supplierId: offer.supplier.id,
 				price: offer.price,
 			})),
-			bestPrice: match.bestPrice,
+			bestPrice: best?.price ?? null,
 			selectedSupplierId: selection?.supplierId,
-			unmatched: match.supplierMatches.length === 0,
+			unmatched: best === null,
 		};
 	});
 
@@ -404,16 +458,16 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 				}),
 			});
 			const data = (await res.json()) as {
-				preOrderIds?: string[];
+				preOrders?: SubmittedPreOrder[];
 				error?: string;
 			};
-			if (!res.ok) throw new Error(data.error ?? "Erro ao criar pedido");
-			toast.success(
-				`${data.preOrderIds?.length ?? 0} pedido(s) criado(s) com sucesso`,
-			);
+			if (!res.ok) throw new Error(data.error ?? "Erro ao solicitar pedido");
+			setSubmitted(data.preOrders ?? []);
+			setSelections(unmarkAll);
+			setNotes("");
 		} catch (err) {
 			toast.error(
-				err instanceof Error ? err.message : "Erro ao criar pedido",
+				err instanceof Error ? err.message : "Erro ao solicitar pedido",
 			);
 		} finally {
 			setConfirming(false);
@@ -464,7 +518,7 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 							</Select>
 						</div>
 						<Button
-							onClick={createComparison}
+							onClick={() => createComparison()}
 							disabled={!selectedUpload || loading}
 							className="min-w-[140px]"
 						>
@@ -473,6 +527,8 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 					</div>
 				</CardContent>
 			</Card>
+
+			{initialUploadId && <ImportErrorsBanner uploadId={initialUploadId} />}
 
 			{error && (
 				<Alert variant="destructive">
@@ -638,8 +694,8 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 									</SelectTrigger>
 									<SelectContent>
 										<SelectItem value="ALL">Todos</SelectItem>
-										<SelectItem value="MATCHED">Com Match</SelectItem>
-										<SelectItem value="UNMATCHED">Sem Match</SelectItem>
+										<SelectItem value="MATCHED">Com oferta</SelectItem>
+										<SelectItem value="UNMATCHED">Sem oferta</SelectItem>
 									</SelectContent>
 								</Select>
 							</div>
@@ -650,12 +706,42 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 						<CardHeader>
 							<CardTitle>Resultados da Comparação</CardTitle>
 							<p className="text-sm text-muted-foreground">
-								Ajuste o fornecedor, a quantidade ou desmarque itens antes de
-								confirmar o pedido.
+								Marque os produtos que deseja pedir. Clique no preço de outro
+								fornecedor para trocar e ajuste a quantidade antes de confirmar.
 							</p>
+							<div className="flex flex-wrap items-center gap-2 pt-2">
+								<p className="mr-auto text-sm text-muted-foreground">
+									{summary.withOffer} com oferta · {summary.withoutOffer} sem
+									oferta
+									{tickedCount > 0 && ` · ${tickedCount} marcado(s)`}
+								</p>
+								<SupplierVisibilityMenu
+									suppliers={allSuppliers}
+									hidden={hidden}
+									onChange={changeHidden}
+								/>
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() =>
+										setSelections((prev) =>
+											markAll(orderedMatches.map(toSelectionRow), hidden, prev),
+										)
+									}
+								>
+									Marcar todos
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => setSelections((prev) => unmarkAll(prev))}
+								>
+									Desmarcar todos
+								</Button>
+							</div>
 						</CardHeader>
 						<CardContent>
-							{filteredMatches.length === 0 ? (
+							{orderedMatches.length === 0 ? (
 								<div className="text-center py-8 text-muted-foreground">
 									<Search className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
 									<h3 className="text-lg font-semibold mb-2">
@@ -667,19 +753,21 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 								<ComparisonTable
 									suppliers={comparisonSuppliers}
 									rows={comparisonRows}
-									onToggleIncluded={(id, included) =>
-										updateSel(id, { included })
-									}
+									onToggleIncluded={(id, included) => {
+										const row = selectionRows.find((r) => r.id === id);
+										if (row)
+											setSelections((prev) =>
+												toggleRow(prev, row, included, hidden),
+											);
+									}}
 									onQuantityChange={(id, quantity) =>
 										updateSel(id, { quantity })
 									}
 									onSelectSupplier={(id, supplierId) =>
-										updateSel(id, { supplierId })
+										setSelections((prev) => chooseOffer(prev, id, supplierId))
 									}
 									onManualMatch={(id) => {
-										const match = filteredMatches.find(
-											(item) => item.id === id,
-										);
+										const match = orderedMatches.find((item) => item.id === id);
 										if (match) handleManualMatch(match.clientProduct);
 									}}
 								/>
@@ -687,58 +775,83 @@ export default function CompareClient({ user: _user }: CompareClientProps) {
 						</CardContent>
 					</Card>
 
-					{/* Confirm pre-order */}
-					{groups.length > 0 && (
-						<Card className="border-primary">
-							<CardHeader>
-								<CardTitle className="flex items-center gap-2">
-									<ShoppingCart className="h-5 w-5 text-primary" />
-									Confirmar pedido
-								</CardTitle>
-								<p className="text-sm text-muted-foreground">
-									Suas escolhas geram {groups.length} pedido(s), agrupados
-									por fornecedor.
+					{/* Request Pedido(s) */}
+					{submitted.length > 0 && (
+						<Alert role="status">
+							<CheckCircle className="h-4 w-4" />
+							<AlertDescription className="space-y-2">
+								<p className="font-medium">
+									{submitted.length} pedido(s) enviado(s) — em análise
 								</p>
-							</CardHeader>
-							<CardContent className="space-y-4">
-								<div className="space-y-2">
-									{groups.map((g) => (
-										<div
-											key={g.supplierId}
-											className="flex items-center justify-between rounded border border-border px-3 py-2 text-sm"
-										>
-											<span className="font-medium">{g.name}</span>
-											<span className="text-muted-foreground">
-												{g.itens} item(ns) · {formatCurrency(g.total)}
-											</span>
-										</div>
+								<ul className="space-y-1 text-sm">
+									{submitted.map((p) => (
+										<li key={p.id}>
+											{p.supplierName} · {p.itemCount}{" "}
+											{p.itemCount === 1 ? "item" : "itens"} ·{" "}
+											{formatCurrency(p.totalAmount)}
+										</li>
 									))}
-								</div>
-								<Textarea
-									placeholder="Observações (opcional)"
-									value={notes}
-									onChange={(e) => setNotes(e.target.value)}
-								/>
-								<div className="flex items-center justify-between">
-									<div>
-										<p className="text-sm text-muted-foreground">
-											Total ({totalItens} item(ns))
-										</p>
-										<p className="text-2xl font-bold">
-											{formatCurrency(grandTotal)}
-										</p>
-									</div>
-									<Button
-										size="lg"
-										onClick={confirmPreOrders}
-										disabled={confirming}
-									>
-										{confirming ? "Enviando..." : "Confirmar pedido"}
-									</Button>
-								</div>
-							</CardContent>
-						</Card>
+								</ul>
+								<Link
+									href="/client/pre-orders"
+									className="text-sm font-medium text-primary underline"
+								>
+									Ver meus pedidos
+								</Link>
+							</AlertDescription>
+						</Alert>
 					)}
+					<Card className="border-primary">
+						<CardHeader>
+							<CardTitle className="flex items-center gap-2">
+								<ShoppingCart className="h-5 w-5 text-primary" />
+								Solicitar pedido
+							</CardTitle>
+							<p className="text-sm text-muted-foreground">
+								Um pedido por fornecedor, enviado de uma vez. Os fornecedores
+								respondem e o pedido fica em análise.
+							</p>
+						</CardHeader>
+						<CardContent className="space-y-4">
+							<div className="space-y-2">
+								{groups.map((g) => (
+									<div
+										key={g.supplierId}
+										className="flex items-center justify-between rounded border border-border px-3 py-2 text-sm"
+									>
+										<span className="font-medium">{g.name}</span>
+										<span className="text-muted-foreground">
+											{g.itens} item(ns) · {formatCurrency(g.total)}
+										</span>
+									</div>
+								))}
+							</div>
+							<Textarea
+								placeholder="Observações (opcional)"
+								value={notes}
+								onChange={(e) => setNotes(e.target.value)}
+							/>
+							<div className="flex items-center justify-between">
+								<div>
+									<p className="text-sm text-muted-foreground">
+										Total ({totalItens} {totalItens === 1 ? "item" : "itens"})
+									</p>
+									<p className="text-2xl font-bold">
+										{formatCurrency(grandTotal)}
+									</p>
+								</div>
+								<Button
+									size="lg"
+									onClick={confirmPreOrders}
+									disabled={confirming || totalItens === 0}
+								>
+									{confirming
+										? "Enviando..."
+										: `Solicitar pedido (${totalItens} ${totalItens === 1 ? "item" : "itens"})`}
+								</Button>
+							</div>
+						</CardContent>
+					</Card>
 				</>
 			)}
 

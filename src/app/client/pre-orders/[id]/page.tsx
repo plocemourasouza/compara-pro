@@ -19,5 +19,11 @@ export default async function ClientPreOrderDetailPage({
 	}
 
 	const { id } = await params;
-	return <PreOrderDetailView preOrderId={id} backHref="/client/pre-orders" />;
+	return (
+		<PreOrderDetailView
+			preOrderId={id}
+			backHref="/client/pre-orders"
+			canCancel
+		/>
+	);
 }

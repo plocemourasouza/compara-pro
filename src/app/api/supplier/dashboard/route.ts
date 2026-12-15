@@ -35,6 +35,7 @@ export async function GET() {
 			activeCatalog,
 			preOrdersByStatus,
 			approvedSum,
+			partialAcceptedSum,
 			uploadsTotal,
 			uploadsFailed,
 			portfolioLinks,
@@ -66,6 +67,15 @@ export async function GET() {
 				where: { supplierId: companyId, status: "FINALIZED" },
 				_sum: { totalAmount: true },
 			}),
+			// Parcial: só o valor dos itens atendidos entra no confirmado.
+			prisma.preOrderItem.aggregate({
+				where: {
+					status: "ACCEPTED",
+					deletedAt: null,
+					preOrder: { supplierId: companyId, status: "PARTIAL" },
+				},
+				_sum: { totalPrice: true },
+			}),
 			prisma.uploadHistory.count({ where: { companyId } }),
 			prisma.uploadHistory.count({ where: { companyId, status: "FAILED" } }),
 			prisma.supplierClient.findMany({
@@ -91,9 +101,15 @@ export async function GET() {
 			}),
 			prisma.preOrderItem.findMany({
 				where: {
-					preOrder: { supplierId: companyId, status: "FINALIZED" },
 					baselinePrice: { not: null },
 					deletedAt: null,
+					OR: [
+						{ preOrder: { supplierId: companyId, status: "FINALIZED" } },
+						{
+							status: "ACCEPTED",
+							preOrder: { supplierId: companyId, status: "PARTIAL" },
+						},
+					],
 				},
 				select: { baselinePrice: true, price: true, quantity: true },
 			}),
@@ -146,9 +162,11 @@ export async function GET() {
 					: null,
 				preOrders: {
 					pending: count("ACTIVE"),
-					approved: count("FINALIZED"),
+					approved: count("FINALIZED") + count("PARTIAL"),
 					rejected: count("REJECTED"),
-					totalValue: Number(approvedSum._sum?.totalAmount) || 0,
+					totalValue:
+						(Number(approvedSum._sum?.totalAmount) || 0) +
+						(Number(partialAcceptedSum._sum?.totalPrice) || 0),
 				},
 				uploads: { total: uploadsTotal, failed: uploadsFailed },
 				clients: portfolioLinks.length,

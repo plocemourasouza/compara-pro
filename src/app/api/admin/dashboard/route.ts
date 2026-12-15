@@ -153,9 +153,10 @@ export async function GET() {
 			pending:
 				preOrdersByStatus.find((p) => p.status === "ACTIVE")?._count.status ||
 				0,
-			approved:
-				preOrdersByStatus.find((p) => p.status === "FINALIZED")?._count
-					.status || 0,
+			// Parcial conta como confirmado (só os itens atendidos valem em valor).
+			approved: preOrdersByStatus
+				.filter((p) => p.status === "FINALIZED" || p.status === "PARTIAL")
+				.reduce((sum, p) => sum + p._count.status, 0),
 			rejected:
 				preOrdersByStatus.find((p) => p.status === "REJECTED")?._count.status ||
 				0,

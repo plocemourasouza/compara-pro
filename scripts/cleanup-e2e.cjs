@@ -24,6 +24,7 @@ const { existsSync, readFileSync, unlinkSync } = require("node:fs");
 const { join } = require("node:path");
 const { PrismaPg } = require("@prisma/adapter-pg");
 const { PrismaClient } = require("../src/generated/prisma");
+const { teardown: teardownImportFixture } = require("./e2e-import-fixture.cjs");
 
 const MARKER = join(process.cwd(), ".e2e-run-start");
 
@@ -184,6 +185,10 @@ const prisma = new PrismaClient({
 			}
 			removed = safeIds.length;
 		}
+
+		// Rede de segurança do import-to-order.spec.ts (fornecedores "Fornecedor E2E *",
+		// upload compra-pedido.csv e o que pendurou neles).
+		await teardownImportFixture(prisma);
 
 		const runStart = takeRunStart();
 		const run = runStart

@@ -10,6 +10,7 @@ import {
 	Upload,
 	XCircle,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useDropzone } from "react-dropzone";
 import {
@@ -52,6 +53,7 @@ export default function UploadClient({ user }: UploadClientProps) {
 	const [fileName, setFileName] = useState<string | null>(null);
 	const [uploadResult, setUploadResult] = useState<UploadResult | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const router = useRouter();
 	const settledRef = useRef(false);
 	const stallRef = useRef<{ rows: number; at: number } | null>(null);
 	const uploadType =
@@ -84,6 +86,9 @@ export default function UploadClient({ user }: UploadClientProps) {
 		}
 		if (tracked.status === "COMPLETED") {
 			settledRef.current = true;
+			if (user.area === "CLIENT") {
+				router.replace(`/client/compare?uploadId=${tracked.id}`);
+			}
 			setUploadResult({
 				uploadId: tracked.id,
 				totalRows: tracked.totalRows,
@@ -113,7 +118,7 @@ export default function UploadClient({ user }: UploadClientProps) {
 		);
 		setWatching(false);
 		setHolding(false);
-	}, [holding, tracked, elapsedSec]);
+	}, [holding, tracked, elapsedSec, user.area, router]);
 
 	const uploadLabel =
 		user.area === "REPRESENTATIVE"
@@ -147,6 +152,9 @@ export default function UploadClient({ user }: UploadClientProps) {
 			} | null;
 
 			if (response.ok && result?.data) {
+				if (user.area === "CLIENT") {
+					router.replace(`/client/compare?uploadId=${result.data.uploadId}`);
+				}
 				setUploadResult(result.data);
 				setWatching(false);
 				return;

@@ -7,6 +7,14 @@ import type {
 	CreatePreOrderData,
 } from "@/lib/validations/pre-order";
 
+export type PreOrderBatchSummary = {
+	id: string;
+	supplierId: string;
+	supplierName: string;
+	itemCount: number;
+	totalAmount: number;
+};
+
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional static utility namespace
 export class PreOrderService {
 	static async createPreOrder(
@@ -139,33 +147,31 @@ export class PreOrderService {
 				}
 			}
 
-			// Create notification for supplier
-			await PreOrderService.createNotification(
-				data.supplierId,
+			// Notify the representative agency (suppliers have no login)
+			await PreOrderService.notifyCompany(
+				carteira.representativeCompanyId,
 				"PRE_ORDER_CREATED",
 				"Novo pedido recebido",
-				`Você recebeu um novo pedido de ${preOrder.client.name}`,
+				`${preOrder.client.name} enviou um pedido para ${preOrder.supplier.name} — em análise`,
 				{ preOrderId: preOrder.id },
 			);
 
 			return preOrder.id;
 		} catch (error) {
 			console.error("Create pre-order error:", error);
-			throw error instanceof Error
-				? error
-				: new Error("Erro ao criar pedido");
+			throw error instanceof Error ? error : new Error("Erro ao criar pedido");
 		}
 	}
 
 	/**
 	 * Create one pre-order per supplier group, atomically (single transaction).
-	 * Returns the created pre-order ids. Supplier notifications are best-effort
-	 * (fired after commit, never block the order).
+	 * Returns a per-supplier summary. Representative-agency notifications are
+	 * best-effort (fired after commit, never block the order).
 	 */
 	static async createPreOrdersBatch(
 		data: CreatePreOrderBatchData,
 		clientId: string,
-	): Promise<string[]> {
+	): Promise<PreOrderBatchSummary[]> {
 		const comparison = await prisma.comparison.findUnique({
 			where: { id: data.comparisonId },
 			select: { clientId: true },
@@ -175,11 +181,12 @@ export class PreOrderService {
 		}
 
 		const created = await prisma.$transaction(async (tx) => {
-			const results: Array<{
-				id: string;
-				supplierId: string;
-				clientName: string;
-			}> = [];
+			const results: Array<
+				PreOrderBatchSummary & {
+					clientName: string;
+					representativeId: string;
+				}
+			> = [];
 
 			for (const group of data.groups) {
 				const matches = await tx.comparisonMatch.findMany({
@@ -253,13 +260,20 @@ export class PreOrderService {
 						notes: data.notes,
 						items: { create: items },
 					},
-					include: { client: { select: { name: true } } },
+					include: {
+						client: { select: { name: true } },
+						supplier: { select: { name: true } },
+					},
 				});
 
 				results.push({
 					id: preOrder.id,
 					supplierId: group.supplierId,
+					supplierName: preOrder.supplier.name,
+					itemCount: items.length,
+					totalAmount: Math.round(totalAmount * 100) / 100,
 					clientName: preOrder.client.name,
+					representativeId: carteira.representativeCompanyId,
 				});
 			}
 
@@ -270,16 +284,18 @@ export class PreOrderService {
 		});
 
 		for (const r of created) {
-			await PreOrderService.createNotification(
-				r.supplierId,
+			await PreOrderService.notifyCompany(
+				r.representativeId,
 				"PRE_ORDER_CREATED",
 				"Novo pedido recebido",
-				`Você recebeu um novo pedido de ${r.clientName}`,
+				`${r.clientName} enviou um pedido para ${r.supplierName} — em análise`,
 				{ preOrderId: r.id },
 			);
 		}
 
-		return created.map((r) => r.id);
+		return created.map(
+			({ clientName: _c, representativeId: _r, ...summary }) => summary,
+		);
 	}
 
 	static async respondToPreOrder(
@@ -327,7 +343,7 @@ export class PreOrderService {
 					? `Seu pedido foi aprovado por ${preOrder.supplier.name}`
 					: `Seu pedido foi rejeitado por ${preOrder.supplier.name}`;
 
-			await PreOrderService.createNotification(
+			await PreOrderService.notifyCompany(
 				preOrder.clientId,
 				notificationType,
 				title,
@@ -389,9 +405,7 @@ export class PreOrderService {
 			return preOrder;
 		} catch (error) {
 			console.error("Get pre-order error:", error);
-			throw error instanceof Error
-				? error
-				: new Error("Erro ao buscar pedido");
+			throw error instanceof Error ? error : new Error("Erro ao buscar pedido");
 		}
 	}
 
@@ -447,7 +461,7 @@ export class PreOrderService {
 		}
 	}
 
-	private static async createNotification(
+	static async notifyCompany(
 		companyId: string,
 		type: NotificationType,
 		title: string,
@@ -476,7 +490,9 @@ export class PreOrderService {
 			if (
 				type === "PRE_ORDER_CREATED" ||
 				type === "PRE_ORDER_APPROVED" ||
-				type === "PRE_ORDER_REJECTED"
+				type === "PRE_ORDER_REJECTED" ||
+				type === "PRE_ORDER_PARTIAL" ||
+				type === "PRE_ORDER_CANCELLED"
 			) {
 				await sendNotificationEmail({
 					to: users.map((u) => u.email),

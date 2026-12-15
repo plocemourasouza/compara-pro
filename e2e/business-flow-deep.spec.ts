@@ -1,97 +1,56 @@
-import { execSync } from "node:child_process";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
+import {
+	CompareScreen,
+	ITEM_CABLE,
+	ITEM_LANTERN,
+	ITEM_PUMP,
+	importFixtureList,
+	ResponsePanel,
+	runFixture,
+	SUPPLIER_ONE,
+	SUPPLIER_TWO,
+} from "./helpers/import-to-order";
 
 /**
  * Fluxo profundo comprador→representante pela UI — o "E2E profundo" do
- * backlog. `business-flow.spec.ts` já cobre esse caminho superficialmente
- * (o gap antes coberto só por scripts/verify-cycle.cjs no nível de API), e
- * `compare-manual-parecer.spec.ts` já cobre o parecer aparecendo na tela e o
- * override manual de fornecedor confirmando um pedido — este teste NÃO
- * repete essas asserções.
+ * backlog. `business-flow.spec.ts` cobre o caminho superficialmente e
+ * `compare-manual-parecer.spec.ts` cobre o parecer na tela e o override; este
+ * teste NÃO repete essas asserções.
  *
- * O que este teste soma, que nenhum dos dois cobre:
- *  - o parecer é conferido contra os FATOS reais da comparação via API
- *    (não só "o texto aparece na tela"), provando que o motor determinístico
- *    (parecer-facts.ts) rodou sobre os dados certos (Beta mais barato nos 3
- *    itens, XYZ-99 sem match);
- *  - o override manual é exercitado de forma REVERSÍVEL: aplica e desfaz,
- *    provando que o agrupamento por fornecedor recalcula de verdade
- *    (1 pedido → 2 → 1 de novo) sem deixar um segundo pedido para
- *    trás quando a escolha volta ao fornecedor mais barato;
- *  - o pedido é identificado pelo ID devolvido pela própria chamada de
- *    criação (não "a primeira linha Pendente" — há outros testes nesta
- *    suíte criando pedidos para o mesmo comprador);
- *  - a troca de sessão localiza esse pedido específico pela busca da
- *    lista (ref = últimos 8 chars do id — o mesmo texto exibido na UI);
- *  - o status final (FINALIZED) é confirmado por uma leitura de API
- *    pós-aprovação, não assumido a partir do toast.
+ * O que soma:
+ *  - o parecer é conferido contra os FATOS da comparação via API (não só "o
+ *    texto aparece"), provando que o motor determinístico (parecer-facts.ts)
+ *    rodou sobre os dados certos;
+ *  - o override manual é exercitado de forma REVERSÍVEL (1 Pedido → 2 → 1),
+ *    provando que o agrupamento por fornecedor recalcula de verdade;
+ *  - o Pedido é identificado pelo ID devolvido pela criação (não "a primeira
+ *    linha"), localizado na lista do representante pela busca (ref = últimos 8
+ *    chars do id) e o status final (Confirmado + previsão) é lido por API.
  *
- * Limpeza: a comparação + matches + pedido criados aqui não têm
- * varredura em scripts/cleanup-e2e.cjs (que só cobre a empresa/usuário
- * órfãos de supplier-clients.spec.ts). Como os IDs são conhecidos e
- * exclusivos desta execução, a limpeza é feita por ID exato no `finally`
- * abaixo, sem tocar em nenhum dado semeado.
+ * Requisito novo (import-to-order): a comparação nasce da importação da lista
+ * isolada (fornecedores "Fornecedor E2E *", ver helpers/import-to-order.ts),
+ * abre sem nada marcado, o Pedido é solicitado ("Em análise") e o
+ * representante confirma com previsão de entrega. Antes: select da "primeira
+ * lista" (hoje a importação real do comprador, 500 itens), tudo pré-marcado,
+ * combobox de fornecedor e "Aprovar" sem data.
+ *
+ * Limpeza: a fixture inteira (fornecedores, upload, comparação, Pedidos,
+ * notificações) sai no afterAll por `runFixture("teardown")`, e por
+ * scripts/cleanup-e2e.cjs como rede de segurança.
  */
 
-const DB_CONTAINER = "price-comparison-db";
-const DB_USER = "myuser";
-const DB_NAME = "price_comparison";
-
-/** Lê "Suas escolhas geram N pedido(s), agrupados por fornecedor." e devolve N. */
-async function readGroupCount(page: Page): Promise<number> {
-	const text = await page
-		.getByText(/suas escolhas geram \d+ pedido/i)
-		.innerText();
-	const raw = text.match(/(\d+)\s*pedido/i)?.[1];
-	if (!raw) {
-		throw new Error(
-			`não foi possível ler o contador de agrupamento em: "${text}"`,
-		);
-	}
-	return Number(raw);
-}
-
-/** Remove, por ID exato, a comparação e o pedido criados por este teste. */
-function cleanupById(comparisonId: string, preOrderId: string): void {
-	if (!comparisonId && !preOrderId) return;
-
-	const statements = [
-		preOrderId
-			? `DELETE FROM notifications WHERE metadata::text LIKE '%${preOrderId}%';`
-			: "",
-		preOrderId
-			? `DELETE FROM pre_order_items WHERE "preOrderId" = '${preOrderId}';`
-			: "",
-		preOrderId ? `DELETE FROM pre_orders WHERE id = '${preOrderId}';` : "",
-		comparisonId
-			? `DELETE FROM supplier_matches WHERE "comparisonMatchId" IN (SELECT id FROM comparison_matches WHERE "comparisonId" = '${comparisonId}');`
-			: "",
-		comparisonId
-			? `DELETE FROM comparison_matches WHERE "comparisonId" = '${comparisonId}';`
-			: "",
-		comparisonId ? `DELETE FROM comparisons WHERE id = '${comparisonId}';` : "",
-	].filter((s) => s.length > 0);
-
-	try {
-		execSync(
-			`docker exec -i ${DB_CONTAINER} psql -U ${DB_USER} -d ${DB_NAME} -v ON_ERROR_STOP=1`,
-			{ input: statements.join("\n") },
-		);
-		console.log(
-			`E2E_CLEANUP_OK business-flow-deep comparisonId=${comparisonId} preOrderId=${preOrderId}`,
-		);
-	} catch (err) {
-		// Um teardown nunca deve derrubar o teste — falha aqui é apenas logada.
-		console.log(
-			`E2E_CLEANUP_ERR business-flow-deep ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
+/** Lê quantos Pedidos o resumo "Solicitar pedido" vai gerar (1 linha por fornecedor). */
+function groupRows(page: import("@playwright/test").Page) {
+	return page.getByText(/\d+ item\(ns\) · R\$/);
 }
 
 test.describe
 	.serial("fluxo profundo comprador→representante (UI, ponta-a-ponta)", () => {
-		test("comprador compara, parecer bate com os fatos, pedido identificado por ID e status final verificado por API", async ({
+		test.beforeAll(() => runFixture("setup"));
+		test.afterAll(() => runFixture("teardown"));
+
+		test("comprador compara, parecer bate com os fatos, Pedido identificado por ID e status final verificado por API", async ({
 			browser,
 		}) => {
 			let comparisonId = "";
@@ -103,41 +62,33 @@ test.describe
 			const repErrors: string[] = [];
 
 			try {
-				// ───────── comprador: compara, confere o parecer, cria o pedido ─────────
+				// ───────── comprador: importa, confere o parecer, solicita o Pedido ─────────
 				const buyer = await buyerCtx.newPage();
 				buyer.on("pageerror", (e) => buyerErrors.push(e.message));
 
 				await loginAs(buyer, "comprador@demo.com");
-				await buyer.goto("/client/compare");
-
-				await buyer.getByRole("combobox").first().click();
-				await buyer.getByRole("option").first().click();
-
-				const compareResponse = buyer.waitForResponse(
+				const comparisonResponse = buyer.waitForResponse(
 					(r) =>
-						r.url().includes("/api/comparison/create") &&
-						r.request().method() === "POST",
+						/\/api\/comparison\/[^/]+$/.test(new URL(r.url()).pathname) &&
+						r.request().method() === "GET",
 				);
-				await buyer.getByRole("button", { name: /comparar preços/i }).click();
-				const compareJson = (await (await compareResponse).json()) as {
-					comparisonId?: string;
+				await importFixtureList(buyer);
+				const comparisonJson = (await (await comparisonResponse).json()) as {
+					comparison?: { id?: string };
+					id?: string;
 				};
-				comparisonId = compareJson.comparisonId ?? "";
-				expect(
-					comparisonId,
-					"a criação da comparação deve devolver um ID",
-				).not.toBe("");
+				comparisonId = comparisonJson.comparison?.id ?? comparisonJson.id ?? "";
+				expect(comparisonId, "a comparação carregada deve ter um ID").not.toBe(
+					"",
+				);
 
-				await expect(buyer.getByText(/resultados da comparação/i)).toBeVisible({
-					timeout: 30_000,
-				});
 				await expect(buyer.getByText(/parecer da operação/i)).toBeVisible({
 					timeout: 30_000,
 				});
 
-				// O parecer é conferido contra os fatos reais da comparação (dados
-				// semeados: Parafuso M6 / Caneta Azul / Papel A4 batem em Alfa e
-				// Beta, Beta sempre mais barato; XYZ-99 não tem match).
+				// O parecer é conferido contra os fatos reais da comparação (lista
+				// isolada: Lanterna e Cabo mais baratos no Dois, Bomba no Um; 1 item
+				// sem match).
 				const parecerRes = await buyer.request.get(
 					`/api/comparison/${comparisonId}/parecer`,
 				);
@@ -153,72 +104,49 @@ test.describe
 							produtosSemMatch: number;
 							fornecedorMaisVantajoso: { nome: string; itens: number } | null;
 						};
-						oportunidades: { fornecedorRecomendado: string }[];
 						geradoEm: string;
 					};
 				};
 				expect(parecer.totais.totalProdutos).toBe(4);
 				expect(parecer.totais.produtosComMatch).toBe(3);
 				expect(parecer.totais.produtosSemMatch).toBe(1);
-				expect(parecer.totais.fornecedorMaisVantajoso?.nome).toBe(
-					"Fornecedor Beta",
-				);
-				expect(parecer.oportunidades).toHaveLength(3);
-				for (const o of parecer.oportunidades) {
-					expect(o.fornecedorRecomendado).toBe("Fornecedor Beta");
-				}
+				expect(parecer.totais.fornecedorMaisVantajoso?.nome).toBe(SUPPLIER_TWO);
+				expect(parecer.totais.fornecedorMaisVantajoso?.itens).toBe(2);
 				expect(Date.now() - new Date(parecer.geradoEm).getTime()).toBeLessThan(
 					5 * 60_000,
 				);
 
-				// Override manual (reversível): o combobox de fornecedor do último
-				// item alterna para Alfa — o agrupamento vai a 2 pedidos — e
-				// volta para Beta, provando que o override recalcula de verdade
-				// sem deixar um segundo pedido órfão quando revertido.
-				const groupsSummary = buyer.getByText(
-					/suas escolhas geram \d+ pedido/i,
-				);
-				await expect(groupsSummary).toBeVisible({ timeout: 15_000 });
-				await expect.poll(() => readGroupCount(buyer)).toBe(1);
+				// Override manual (reversível): marca os 3 itens (melhor oferta de cada
+				// um → 2 Pedidos: Dois com Lanterna+Cabo, Um com Bomba), troca o Cabo
+				// para o Um (Dois: 1 · Um: 2 — ainda 2 Pedidos), troca a Lanterna
+				// também (tudo no Um → 1 Pedido) e volta: o agrupamento recalcula de
+				// verdade, sem deixar Pedido órfão.
+				const compare = new CompareScreen(buyer);
+				await expect(compare.requestButton).toBeDisabled(); // nada marcado
+				await compare.markAll();
+				await expect(groupRows(buyer)).toHaveCount(2);
 
-				const combos = buyer.getByRole("combobox");
-				const supplierSelect = combos.nth((await combos.count()) - 1);
-				await supplierSelect.scrollIntoViewIfNeeded();
-				await supplierSelect.click();
-				await buyer.getByRole("option", { name: "Fornecedor Alfa" }).click();
-				await expect.poll(() => readGroupCount(buyer)).toBe(2);
+				await compare.offer(ITEM_LANTERN, SUPPLIER_ONE).click();
+				await compare.offer(ITEM_CABLE, SUPPLIER_ONE).click();
+				await expect(groupRows(buyer)).toHaveCount(1);
 
-				await supplierSelect.click();
-				await buyer.getByRole("option", { name: "Fornecedor Beta" }).click();
-				await expect.poll(() => readGroupCount(buyer)).toBe(1);
+				await compare.offer(ITEM_LANTERN, SUPPLIER_TWO).click();
+				await expect(groupRows(buyer)).toHaveCount(2);
 
-				// Confirmar pedido — captura o ID da própria resposta da API
-				// (o valor que controlamos), não "a primeira linha" depois.
-				const createBatchResponse = buyer.waitForResponse(
-					(r) =>
-						r.url().includes("/api/pre-order/create-batch") &&
-						r.request().method() === "POST",
-				);
-				await buyer
-					.getByRole("button", { name: /confirmar pedido/i })
-					.click();
-				const batchJson = (await (await createBatchResponse).json()) as {
-					success?: boolean;
-					preOrderIds?: string[];
-				};
-				expect(batchJson.success).toBe(true);
-				expect(
-					batchJson.preOrderIds,
-					"o override revertido deve gerar um único pedido (Beta)",
-				).toHaveLength(1);
-				preOrderId = batchJson.preOrderIds?.[0] ?? "";
+				// Estado final a pedir: Lanterna no Dois; Bomba e Cabo no Um.
+				const orders = await compare.submit();
+				expect(orders, "um Pedido por fornecedor").toHaveLength(2);
+				const forOne = orders.find((o) => o.supplierName === SUPPLIER_ONE);
+				const forTwo = orders.find((o) => o.supplierName === SUPPLIER_TWO);
+				expect(forOne?.itemCount).toBe(2);
+				expect(forTwo?.itemCount).toBe(1);
+				preOrderId = forOne?.id ?? "";
 				expect(preOrderId).not.toBe("");
+				await expect(buyer.getByRole("status")).toContainText(
+					"2 pedido(s) enviado(s) — em análise",
+				);
 
-				await expect(buyer.getByText(/pedido/i).first()).toBeVisible({
-					timeout: 15_000,
-				});
-
-				// Estado real pós-criação, não assumido pelo toast.
+				// Estado real pós-criação, não assumido pela tela.
 				const createdDetail = await buyer.request.get(
 					`/api/pre-order/${preOrderId}`,
 				);
@@ -231,12 +159,12 @@ test.describe
 					};
 				};
 				expect(createdPreOrder.status).toBe("ACTIVE");
-				expect(createdPreOrder.supplier.name).toBe("Fornecedor Beta");
-				expect(createdPreOrder.itemCount).toBe(3);
+				expect(createdPreOrder.supplier.name).toBe(SUPPLIER_ONE);
+				expect(createdPreOrder.itemCount).toBe(2);
 
 				expect(buyerErrors, buyerErrors.join("\n")).toEqual([]);
 
-				// ───────── representante: localiza ESSE pedido, aprova, confirma o status final ─────────
+				// ───────── representante: localiza ESSE Pedido, confirma com previsão ─────────
 				const rep = await repCtx.newPage();
 				rep.on("pageerror", (e) => repErrors.push(e.message));
 
@@ -251,7 +179,7 @@ test.describe
 
 				const rows = rep.locator("tbody tr");
 				await expect(rows).toHaveCount(1, { timeout: 15_000 });
-				await expect(rows.first()).toContainText("Pendente");
+				await expect(rows.first()).toContainText("Em análise");
 				await expect(rows.first()).toContainText("Comprador Demo");
 				await rows.first().click();
 
@@ -261,44 +189,46 @@ test.describe
 				await expect(
 					rep.getByRole("heading", { level: 1, name: `Pedido #${ref}` }),
 				).toBeVisible();
-				await expect(rep.getByText("Parafuso M6")).toBeVisible({
+				await expect(rep.getByText(ITEM_PUMP)).toBeVisible({
 					timeout: 10_000,
 				});
 
-				const approveResponse = rep.waitForResponse(
+				const panel = new ResponsePanel(rep);
+				const respondResponse = rep.waitForResponse(
 					(r) =>
-						r.url().includes("/api/pre-order/bulk-action") &&
+						r.url().includes(`/api/pre-order/${preOrderId}/respond`) &&
 						r.request().method() === "POST",
 				);
-				await rep.getByRole("button", { name: /aprovar/i }).click();
-				const approveJson = (await (await approveResponse).json()) as {
-					message?: string;
-					updatedCount?: number;
-				};
-				expect(approveJson.updatedCount).toBe(1);
-				expect(approveJson.message ?? "").toMatch(/aprovad/i);
+				const forecast = await panel.pickForecast();
+				await panel.submit("Confirmar pedido").click();
+				expect((await respondResponse).status()).toBe(200);
 
-				await expect(rep.getByText(/aprovad/i).first()).toBeVisible({
+				await expect(rep.getByText("Confirmado").first()).toBeVisible({
 					timeout: 15_000,
 				});
 
-				// Status final verificado por API depois da navegação de volta —
-				// não assumido a partir do toast.
+				// Status final verificado por API — não assumido a partir do toast.
 				const finalDetail = await rep.request.get(
 					`/api/pre-order/${preOrderId}`,
 				);
 				expect(finalDetail.ok()).toBeTruthy();
 				const { preOrder: finalPreOrder } = (await finalDetail.json()) as {
-					preOrder: { status: string; respondedAt: string | null };
+					preOrder: {
+						status: string;
+						respondedAt: string | null;
+						deliveryForecast: string | null;
+					};
 				};
 				expect(finalPreOrder.status).toBe("FINALIZED");
 				expect(finalPreOrder.respondedAt).not.toBeNull();
+				const [dd, mm, yyyy] = forecast.split("/");
+				expect(finalPreOrder.deliveryForecast).toContain(`${yyyy}-${mm}-${dd}`);
 
 				expect(repErrors, repErrors.join("\n")).toEqual([]);
 			} finally {
 				await buyerCtx.close();
 				await repCtx.close();
-				cleanupById(comparisonId, preOrderId);
 			}
+			expect(comparisonId).not.toBe("");
 		});
 	});

@@ -5,6 +5,7 @@ import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matche
 
 const createComparisonSchema = z.object({
 	uploadId: z.string().min(1, "Upload ID é obrigatório"),
+	reuse: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -32,9 +33,25 @@ export async function POST(request: NextRequest) {
 			);
 		}
 
-		const { uploadId } = validationResult.data;
+		const { uploadId, reuse } = validationResult.data;
 
-		// Criar comparação
+		// `reuse`: devolve a comparação vigente quando nada mudou desde que foi gerada.
+		if (reuse) {
+			const { comparisonId, reused } =
+				await OptimizedProductMatcher.getOrCreateCurrentComparison(
+					uploadId,
+					user.company.id,
+				);
+			return NextResponse.json({
+				success: true,
+				message: reused
+					? "Comparação vigente reutilizada"
+					: "Comparação criada com sucesso",
+				comparisonId,
+				reused,
+			});
+		}
+
 		const { comparisonId } = await OptimizedProductMatcher.createComparison(
 			uploadId,
 			user.company.id,

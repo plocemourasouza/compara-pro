@@ -122,7 +122,7 @@ export function ComparisonTable({
 									)}
 									{row.unmatched && (
 										<p className="mt-1 text-sm text-muted-foreground">
-											Produto não encontrado nos fornecedores
+											Sem oferta
 										</p>
 									)}
 									{above > 0 && (

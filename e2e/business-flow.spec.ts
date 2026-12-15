@@ -1,11 +1,24 @@
 import { expect, test } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
+import {
+	CompareScreen,
+	ITEM_LANTERN,
+	importFixtureList,
+	ResponsePanel,
+	runFixture,
+} from "./helpers/import-to-order";
 
 // Fluxo de negócio ponta-a-ponta pela UI (gap antes coberto só por scripts/verify-cycle.cjs
 // no nível de API). Cruza comprador → representante em sessões isoladas.
+// Requisito novo (import-to-order): a comparação abre sem nada marcado, o
+// comprador "Solicita pedido" (fica "Em análise") e o representante confirma
+// com previsão de entrega. Usa a lista isolada (ver helpers/import-to-order.ts).
 test.describe
 	.serial("fluxo de negócio comprador→fornecedor (UI)", () => {
-		test("comprador compara, confirma pedido; representante aprova", async ({
+		test.beforeAll(() => runFixture("setup"));
+		test.afterAll(() => runFixture("teardown"));
+
+		test("comprador compara e solicita pedido; representante confirma com previsão", async ({
 			browser,
 		}) => {
 			const buyerCtx = await browser.newContext();
@@ -18,35 +31,21 @@ test.describe
 				buyer.on("pageerror", (e) => buyerErrors.push(e.message));
 
 				await loginAs(buyer, "comprador@demo.com");
-				await buyer.goto("/client/compare");
+				await importFixtureList(buyer);
+				await expect(
+					buyer.getByText(/resultados da comparação/i),
+				).toBeVisible();
 
-				// selecionar a lista de requisitos (Radix Select) e comparar
-				await buyer.getByRole("combobox").first().click();
-				await buyer.getByRole("option").first().click();
-				await buyer.getByRole("button", { name: /comparar preços/i }).click();
+				// Nada marcado até o comprador escolher.
+				const compare = new CompareScreen(buyer);
+				await expect(compare.requestButton).toBeDisabled();
+				await compare.checkbox(ITEM_LANTERN).check();
+				const [order] = await compare.submit();
+				if (!order) throw new Error("um Pedido era esperado");
 
-				// resultados renderizam
-				await expect(buyer.getByText(/resultados da comparação/i)).toBeVisible({
-					timeout: 30_000,
-				});
-
-				// economia (feature economia-tela-cliente): se houver targetPrice > preço,
-				// o badge/cartão "Economia" aparece. Condicional por design (oculto quando 0).
-				const economia = buyer.getByText(/economia/i).first();
-				if (await economia.isVisible().catch(() => false)) {
-					await expect(economia).toBeVisible();
-				}
-
-				// confirmar pedido
-				await buyer
-					.getByRole("button", { name: /confirmar pedido/i })
-					.click();
-
-				// sucesso (toast) — pedido criado
-				await expect(buyer.getByText(/pedido/i).first()).toBeVisible({
-					timeout: 15_000,
-				});
-
+				await expect(buyer.getByRole("status")).toContainText(
+					"pedido(s) enviado(s) — em análise",
+				);
 				expect(buyerErrors, buyerErrors.join("\n")).toEqual([]);
 
 				// ───────── representante ─────────
@@ -57,23 +56,24 @@ test.describe
 					sup.getByRole("heading", { level: 1, name: /pedidos/i }),
 				).toBeVisible({ timeout: 15_000 });
 
-				// localizar um pedido pendente → abrir detalhe → aprovar
-				// (o detalhe navega para /supplier/pre-orders/{id}; deixou de ser
-				// modal no commit 3bd4d15, "Listas de Preço...".)
-				const row = sup
-					.locator("tbody tr")
-					.filter({ hasText: /Pendente/ })
-					.first();
-				await expect(row).toBeVisible({ timeout: 15_000 });
-				await row.click();
+				await sup
+					.getByPlaceholder("Buscar por cliente ou nº...")
+					.fill(order.id.slice(-8));
+				const row = sup.locator("tbody tr");
+				await expect(row).toHaveCount(1, { timeout: 15_000 });
+				await expect(row.first()).toContainText("Em análise");
+				await row.first().click();
 
 				await sup.waitForURL(/\/supplier\/pre-orders\/[^/]+$/, {
 					timeout: 15_000,
 				});
-				await sup.getByRole("button", { name: /aprovar/i }).click();
+				// Confirmar exige a previsão de entrega.
+				const panel = new ResponsePanel(sup);
+				await expect(panel.submit("Confirmar pedido")).toBeDisabled();
+				await panel.pickForecast();
+				await panel.submit("Confirmar pedido").click();
 
-				// confirmação da aprovação (toast / modal fecha)
-				await expect(sup.getByText(/aprovad/i).first()).toBeVisible({
+				await expect(sup.getByText("Confirmado").first()).toBeVisible({
 					timeout: 15_000,
 				});
 			} finally {

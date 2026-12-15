@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { acceptedAmount } from "@/lib/services/pre-order-rules";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -16,6 +17,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 			include: {
 				client: { select: { id: true, name: true } },
 				supplier: { select: { id: true, name: true } },
+				representative: { select: { id: true, name: true } },
+				comparison: { select: { clientUploadId: true } },
 				items: {
 					where: { deletedAt: null },
 					include: {
@@ -52,6 +55,15 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 				notes: preOrder.notes,
 				createdAt: preOrder.createdAt,
 				respondedAt: preOrder.respondedAt,
+				deliveryForecast:
+					preOrder.deliveryForecast?.toISOString().slice(0, 10) ?? null,
+				rejectionReason: preOrder.rejectionReason,
+				responseNote: preOrder.responseNote,
+				cancelReason: preOrder.cancelReason,
+				cancelledAt: preOrder.cancelledAt,
+				representative: preOrder.representative,
+				clientUploadId: preOrder.comparison?.clientUploadId ?? null,
+				acceptedAmount: acceptedAmount(preOrder.items),
 				client: preOrder.client,
 				supplier: preOrder.supplier,
 				itemCount: preOrder.items.length,
@@ -65,6 +77,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 					price: i.price,
 					totalPrice: i.totalPrice,
 					baselinePrice: i.baselinePrice,
+					status: i.status,
+					notFulfilledReason: i.notFulfilledReason,
 				})),
 			},
 		});
