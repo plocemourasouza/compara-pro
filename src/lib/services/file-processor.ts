@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 import type { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
-import { applyMapping, buildRows } from "@/lib/file-mapping";
+import { applyMapping, buildRows, readClientRow } from "@/lib/file-mapping";
 import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
 import { describeRowError } from "@/lib/upload-row-error";
 import {
@@ -287,12 +287,9 @@ export class FileProcessor {
 						});
 					}
 				} else {
-					// CLIENT_REQUIREMENTS — mapping support not required; keep auto path
-					const normalizedRow = FileProcessor.normalizeRow(row);
-					source = {
-						...normalizedRow,
-						targetPrice: normalizedRow.targetprice ?? normalizedRow.targetPrice,
-					};
+					// CLIENT_REQUIREMENTS — Portuguese or English headers, no mapping UI.
+					const normalizedRow = readClientRow(row);
+					source = { ...normalizedRow, targetPrice: normalizedRow.targetprice };
 					validatedData = clientRequirementSchema.parse({
 						sku: normalizedRow.sku || null,
 						code: normalizedRow.code || null,
@@ -300,9 +297,7 @@ export class FileProcessor {
 						description: normalizedRow.description || null,
 						category: normalizedRow.category || null,
 						unit: normalizedRow.unit || null,
-						targetPrice: FileProcessor.parseNumber(
-							normalizedRow.targetprice || normalizedRow.targetPrice,
-						),
+						targetPrice: FileProcessor.parseNumber(normalizedRow.targetprice),
 						quantity: FileProcessor.parseNumber(normalizedRow.quantity),
 					});
 				}

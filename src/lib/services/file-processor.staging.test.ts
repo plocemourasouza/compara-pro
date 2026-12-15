@@ -87,6 +87,49 @@ describe("FileProcessor.processData — staging vs catalog routing", () => {
 		);
 	});
 
+	it("CLIENT_REQUIREMENTS accepts the Portuguese buyer spreadsheet headers", async () => {
+		prismaMock.uploadedProduct.create.mockResolvedValue(
+			// biome-ignore lint/suspicious/noExplicitAny: not asserted on
+			{} as any,
+		);
+		const rows = [
+			{
+				Nome: "Café torrado e moído 500 g",
+				SKU: "CAF500",
+				Código: "7891000300602",
+				"Preço Alvo": 18.9,
+				Quantidade: 24,
+				Categoria: "Mercearia",
+				Unidade: "UN",
+				Descrição: "Pacote almofada",
+			},
+		];
+
+		// biome-ignore lint/complexity/useLiteralKeys: acesso por colchete alcança o método privado sem recorrer a `any` (ver docblock do arquivo)
+		const result = await FileProcessor["processData"](
+			rows,
+			"upload-pt",
+			"CLIENT_REQUIREMENTS",
+			"company-2",
+		);
+
+		expect(result.errors).toEqual([]);
+		expect(prismaMock.uploadedProduct.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({
+					name: "Café torrado e moído 500 g",
+					sku: "CAF500",
+					code: "7891000300602",
+					targetPrice: 18.9,
+					quantity: 24,
+					category: "Mercearia",
+					unit: "UN",
+					description: "Pacote almofada",
+				}),
+			}),
+		);
+	});
+
 	it("an invalid row (missing required name) produces errors[0].row === 2 and no write", async () => {
 		const rows = [{ Sku: "SKU-1", Price: "12.50" }];
 

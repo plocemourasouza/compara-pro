@@ -211,6 +211,46 @@ export function autoMapHeaders(headers: string[]): HeaderMapping {
 	return mapping;
 }
 
+const CLIENT_ROW_KEYS: Record<string, string> = {
+	name: "name",
+	nome: "name",
+	produto: "name",
+	item: "name",
+	nomeproduto: "name",
+	sku: "sku",
+	codigosku: "sku",
+	code: "code",
+	codigo: "code",
+	cod: "code",
+	referencia: "code",
+	description: "description",
+	descricao: "description",
+	category: "category",
+	categoria: "category",
+	unit: "unit",
+	unidade: "unit",
+	un: "unit",
+	targetprice: "targetprice",
+	precoalvo: "targetprice",
+	precotarget: "targetprice",
+	quantity: "quantity",
+	quantidade: "quantity",
+	qtd: "quantity",
+};
+
+/** Maps a buyer spreadsheet row onto the keys the importer stores. */
+export function readClientRow(
+	row: Record<string, unknown>,
+): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(row)) {
+		const canonical = CLIENT_ROW_KEYS[normalizeHeader(key)];
+		if (!canonical) continue;
+		out[canonical] = typeof value === "string" ? value.trim() : value;
+	}
+	return out;
+}
+
 // ---------------------------------------------------------------------------
 // applyMapping
 // ---------------------------------------------------------------------------
