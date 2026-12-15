@@ -278,8 +278,8 @@ export function ComparisonDesk() {
 					</div>
 					<DialogDescription className="modal-note">
 						Exemplo com o menor preço dos itens selecionados. Na plataforma, o
-						representante aprova ou rejeita o pedido enviado. Os valores
-						desta demonstração são ilustrativos e nada será enviado.
+						representante aprova ou rejeita o pedido enviado. Os valores desta
+						demonstração são ilustrativos e nada será enviado.
 					</DialogDescription>
 					{(["Norte", "Sul"] as const).map((name) => {
 						const items = chosen.filter((p) => winningSupplier(p) === name);

@@ -94,25 +94,29 @@ test.describe
 			).toBeDisabled();
 		});
 
-		test("ocultar fornecedor recalcula a Melhor oferta (e reaparece ao reexibir)", async () => {
+		test("ocultar fornecedor recalcula o ranking (1º) (e reaparece ao reexibir)", async () => {
 			const page = buyerPage;
 			const compare = new CompareScreen(page);
 
-			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveText(SUPPLIER_TWO);
-			await expect(compare.bestOffer(ITEM_PUMP)).toHaveText(SUPPLIER_ONE);
+			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(SUPPLIER_TWO);
+			await expect(compare.bestOffer(ITEM_PUMP)).toContainText(SUPPLIER_ONE);
 
 			await compare.toggleSupplier(SUPPLIER_TWO);
-			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveText(SUPPLIER_ONE);
-			await expect(compare.bestOffer(ITEM_CABLE)).toHaveText(SUPPLIER_ONE);
-			await expect(
-				page.getByRole("columnheader", { name: new RegExp(SUPPLIER_TWO) }),
-			).toHaveCount(0);
+			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(SUPPLIER_ONE);
+			await expect(compare.bestOffer(ITEM_CABLE)).toContainText(SUPPLIER_ONE);
+			await expect(compare.supplierChip(SUPPLIER_TWO)).toHaveAttribute(
+				"aria-pressed",
+				"false",
+			);
 
 			// AC4: a visibilidade é estado da tela — recarregar restaura tudo.
 			await page.reload();
-			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveText(SUPPLIER_TWO, {
-				timeout: 30_000,
-			});
+			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(
+				SUPPLIER_TWO,
+				{
+					timeout: 30_000,
+				},
+			);
 		});
 
 		test("marca itens, troca um para outro fornecedor e solicita 2 Pedidos (1 por fornecedor)", async () => {

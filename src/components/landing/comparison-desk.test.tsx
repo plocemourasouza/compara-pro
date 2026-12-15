@@ -43,9 +43,7 @@ describe("comparação ilustrativa da landing", () => {
 			}),
 		);
 		expect(screen.getByText(/R\$\s*0,00/)).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: "Ver pedido" }),
-		).toBeDisabled();
+		expect(screen.getByRole("button", { name: "Ver pedido" })).toBeDisabled();
 	});
 
 	it("filtra a lista sem perder a seleção e aceita busca sem acento", () => {

@@ -295,9 +295,7 @@ export function ReportsClient({ user: _user }: ReportsClientProps) {
 						<Card>
 							<CardHeader>
 								<CardTitle>Pedidos por Status</CardTitle>
-								<CardDescription>
-									Situação atual dos pedidos
-								</CardDescription>
+								<CardDescription>Situação atual dos pedidos</CardDescription>
 							</CardHeader>
 							<CardContent>
 								<ResponsiveContainer width="100%" height={280}>

@@ -46,6 +46,31 @@ export function bestVisibleOffer(
 	return best;
 }
 
+const TOP_N = 3;
+
+/** The n cheapest visible offers, cheapest first; ties alphabetical. */
+export function topOffers(
+	offers: SelectionOffer[],
+	hidden: HiddenSuppliers,
+	n = TOP_N,
+): SelectionOffer[] {
+	return visible(offers, hidden)
+		.sort(
+			(a, b) =>
+				a.price - b.price ||
+				a.supplierName.localeCompare(b.supplierName, "pt-BR"),
+		)
+		.slice(0, n);
+}
+
+function inTop(
+	row: SelectionRow,
+	supplierId: string,
+	hidden: HiddenSuppliers,
+): boolean {
+	return topOffers(row.offers, hidden).some((o) => o.supplierId === supplierId);
+}
+
 function sheetQuantity(row: SelectionRow): number {
 	return row.quantity && row.quantity > 0 ? row.quantity : 1;
 }
@@ -101,13 +126,12 @@ export function markAll(
 		const current = out[row.id];
 		const best = bestVisibleOffer(row.offers, hidden);
 		if (!current || !best) continue;
-		const keep = visible(row.offers, hidden).some(
-			(o) => o.supplierId === current.supplierId,
-		);
 		out[row.id] = {
 			...current,
 			included: true,
-			supplierId: keep ? current.supplierId : best.supplierId,
+			supplierId: inTop(row, current.supplierId, hidden)
+				? current.supplierId
+				: best.supplierId,
 		};
 	}
 	return out;
@@ -120,7 +144,7 @@ export function unmarkAll(sel: SelectionMap): SelectionMap {
 	return out;
 }
 
-/** After the hidden set changes: re-point rows whose supplier vanished, untick rows left with none. */
+/** After the hidden set changes: re-point rows whose supplier left the top 3 to the new 1st, untick rows left with none. */
 export function reconcileHidden(
 	sel: SelectionMap,
 	rows: SelectionRow[],
@@ -129,7 +153,7 @@ export function reconcileHidden(
 	const out: SelectionMap = { ...sel };
 	for (const row of rows) {
 		const current = out[row.id];
-		if (!current || !hidden.has(current.supplierId)) continue;
+		if (!current || inTop(row, current.supplierId, hidden)) continue;
 		const best = bestVisibleOffer(row.offers, hidden);
 		out[row.id] = best
 			? { ...current, supplierId: best.supplierId }

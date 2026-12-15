@@ -91,7 +91,7 @@ export default function ParecerPanel({
 		);
 	}
 
-	if (failed || !parecer) {
+	if (failed || !parecer || !(parecer.totais.economiaEstimada >= 0.005)) {
 		return null;
 	}
 

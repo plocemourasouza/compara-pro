@@ -16,15 +16,13 @@ import {
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export interface ComparisonSupplierColumn {
-	id: string;
-	name: string;
-}
-
 export interface ComparisonOffer {
 	supplierId: string;
+	supplierName: string;
 	price: number;
 }
+
+const RANKS = ["1º", "2º", "3º"] as const;
 
 export interface ComparisonTableRow {
 	id: string;
@@ -32,14 +30,13 @@ export interface ComparisonTableRow {
 	meta?: string;
 	quantity: number;
 	included: boolean;
-	offers: ComparisonOffer[];
-	bestPrice?: number | null;
+	/** Cheapest visible offers, cheapest first (at most three). */
+	top: ComparisonOffer[];
 	selectedSupplierId?: string;
 	unmatched: boolean;
 }
 
 interface ComparisonTableProps {
-	suppliers: ComparisonSupplierColumn[];
 	rows: ComparisonTableRow[];
 	onToggleIncluded: (id: string, included: boolean) => void;
 	onQuantityChange: (id: string, quantity: number) => void;
@@ -50,18 +47,7 @@ interface ComparisonTableProps {
 const stickyItem = "sticky left-10 z-10 min-w-56 bg-card group-hover:bg-muted";
 const stickyCheck = "sticky left-0 z-10 w-10 bg-card group-hover:bg-muted";
 
-function winningSupplier(
-	row: ComparisonTableRow,
-	suppliers: ComparisonSupplierColumn[],
-) {
-	if (row.bestPrice == null) return undefined;
-	const offer = row.offers.find((item) => item.price === row.bestPrice);
-	if (!offer) return undefined;
-	return suppliers.find((supplier) => supplier.id === offer.supplierId);
-}
-
 export function ComparisonTable({
-	suppliers,
 	rows,
 	onToggleIncluded,
 	onQuantityChange,
@@ -72,8 +58,8 @@ export function ComparisonTable({
 		<div className="space-y-3">
 			<Table>
 				<caption className="sr-only">
-					Preços unitários dos fornecedores da carteira. O menor preço de cada
-					linha aparece em verde, com o nome na coluna Melhor oferta.
+					Os três menores preços unitários de cada item entre os fornecedores
+					visíveis, nas colunas 1º, 2º e 3º. O menor preço aparece em verde.
 				</caption>
 				<TableHeader>
 					<TableRow>
@@ -82,27 +68,24 @@ export function ComparisonTable({
 						</TableHead>
 						<TableHead className={stickyItem}>Item da lista</TableHead>
 						<TableHead>Quantidade</TableHead>
-						{suppliers.map((supplier) => (
-							<TableHead key={supplier.id}>
-								{supplier.name}
+						{RANKS.map((rank) => (
+							<TableHead key={rank}>
+								{rank}
 								<span className="mt-0.5 block text-xs font-normal text-muted-foreground">
 									Preço unitário
 								</span>
 							</TableHead>
 						))}
-						<TableHead>Melhor oferta</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
 					{rows.map((row) => {
-						const winner = winningSupplier(row, suppliers);
-						const chosen = row.offers.find(
+						const bestPrice = row.top[0]?.price;
+						const chosen = row.top.find(
 							(offer) => offer.supplierId === row.selectedSupplierId,
 						);
 						const above =
-							chosen && row.bestPrice != null
-								? chosen.price - row.bestPrice
-								: 0;
+							chosen && bestPrice != null ? chosen.price - bestPrice : 0;
 						return (
 							<TableRow key={row.id} className="group">
 								<TableCell className={stickyCheck}>
@@ -150,50 +133,43 @@ export function ComparisonTable({
 										/>
 									)}
 								</TableCell>
-								{suppliers.map((supplier) => {
-									const offer = row.offers.find(
-										(item) => item.supplierId === supplier.id,
-									);
-									return (
-										<TableCell key={supplier.id}>
-											{offer ? (
+								{RANKS.map((rank, index) => {
+									const offer = row.top[index];
+									if (offer) {
+										return (
+											<TableCell key={rank}>
 												<PriceOffer
 													price={offer.price}
-													supplierName={supplier.name}
-													best={
-														row.bestPrice != null &&
-														offer.price === row.bestPrice
+													supplierName={offer.supplierName}
+													showSupplier
+													best={index === 0}
+													selected={row.selectedSupplierId === offer.supplierId}
+													onSelect={() =>
+														onSelectSupplier(row.id, offer.supplierId)
 													}
-													selected={row.selectedSupplierId === supplier.id}
-													onSelect={() => onSelectSupplier(row.id, supplier.id)}
 												/>
+											</TableCell>
+										);
+									}
+									return (
+										<TableCell key={rank}>
+											{row.unmatched && index === 0 ? (
+												<Button
+													variant="outline"
+													size="sm"
+													onClick={() => onManualMatch?.(row.id)}
+												>
+													<Plus className="h-4 w-4" />
+													Buscar manualmente
+												</Button>
 											) : (
 												<span className="text-muted-foreground">
-													—
-													<span className="sr-only">
-														Sem oferta de {supplier.name}
-													</span>
+													—<span className="sr-only">Sem oferta no {rank}</span>
 												</span>
 											)}
 										</TableCell>
 									);
 								})}
-								<TableCell>
-									{row.unmatched ? (
-										<Button
-											variant="outline"
-											size="sm"
-											onClick={() => onManualMatch?.(row.id)}
-										>
-											<Plus className="h-4 w-4" />
-											Buscar manualmente
-										</Button>
-									) : (
-										<span className="font-medium text-success">
-											{winner?.name ?? "—"}
-										</span>
-									)}
-								</TableCell>
 							</TableRow>
 						);
 					})}
@@ -204,7 +180,8 @@ export function ComparisonTable({
 					className="inline-block size-3 rounded-sm bg-success/10 ring-1 ring-success/30"
 					aria-hidden
 				/>
-				Verde = menor preço da linha.
+				Verde = menor preço da linha (1º). Clique em qualquer preço para
+				escolher o fornecedor.
 			</p>
 		</div>
 	);

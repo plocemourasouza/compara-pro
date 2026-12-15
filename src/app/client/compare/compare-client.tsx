@@ -16,7 +16,6 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import ParecerPanel from "@/components/compare/parecer-panel";
 import {
-	type ComparisonSupplierColumn,
 	ComparisonTable,
 	type ComparisonTableRow,
 } from "@/components/shared/comparison-table";
@@ -47,12 +46,13 @@ import {
 	selectedCount,
 	sortNoOfferLast,
 	toggleRow,
+	topOffers,
 	unmarkAll,
 } from "@/lib/compare-selection";
 import { formatCurrency } from "@/lib/format";
 import { calcTotalSavings } from "@/lib/savings";
 import { ImportErrorsBanner } from "./import-errors-banner";
-import { SupplierVisibilityMenu } from "./supplier-visibility-menu";
+import { SupplierFilterChips } from "./supplier-filter-chips";
 
 type User = {
 	id: string;
@@ -346,7 +346,7 @@ export default function CompareClient({
 		}
 	};
 
-	const allSuppliers: ComparisonSupplierColumn[] = comparison
+	const allSuppliers: SupplierInfo[] = comparison
 		? [...comparison.matches]
 				.flatMap((match) =>
 					match.supplierMatches.map((offer) => offer.supplier),
@@ -357,7 +357,6 @@ export default function CompareClient({
 				)
 				.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
 		: [];
-	const comparisonSuppliers = allSuppliers.filter((s) => !hidden.has(s.id));
 
 	const comparisonRows: ComparisonTableRow[] = orderedMatches.map((match) => {
 		const selection = selections[match.id];
@@ -370,10 +369,7 @@ export default function CompareClient({
 		]
 			.filter(Boolean)
 			.join(" · ");
-		const visibleOffers = match.supplierMatches.filter(
-			(offer) => !hidden.has(offer.supplier.id),
-		);
-		const best = bestVisibleOffer(toSelectionRow(match).offers, hidden);
+		const top = topOffers(toSelectionRow(match).offers, hidden);
 		return {
 			id: match.id,
 			name: product.name,
@@ -382,13 +378,9 @@ export default function CompareClient({
 				selection?.quantity ??
 				(product.quantity && product.quantity > 0 ? product.quantity : 1),
 			included: selection?.included ?? false,
-			offers: visibleOffers.map((offer) => ({
-				supplierId: offer.supplier.id,
-				price: offer.price,
-			})),
-			bestPrice: best?.price ?? null,
+			top,
 			selectedSupplierId: selection?.supplierId,
-			unmatched: best === null,
+			unmatched: top.length === 0,
 		};
 	});
 
@@ -706,8 +698,9 @@ export default function CompareClient({
 						<CardHeader>
 							<CardTitle>Resultados da Comparação</CardTitle>
 							<p className="text-sm text-muted-foreground">
-								Marque os produtos que deseja pedir. Clique no preço de outro
-								fornecedor para trocar e ajuste a quantidade antes de confirmar.
+								Marque os produtos que deseja pedir. Clique em um dos três
+								menores preços para escolher o fornecedor e ajuste a quantidade
+								antes de confirmar.
 							</p>
 							<div className="flex flex-wrap items-center gap-2 pt-2">
 								<p className="mr-auto text-sm text-muted-foreground">
@@ -715,11 +708,6 @@ export default function CompareClient({
 									oferta
 									{tickedCount > 0 && ` · ${tickedCount} marcado(s)`}
 								</p>
-								<SupplierVisibilityMenu
-									suppliers={allSuppliers}
-									hidden={hidden}
-									onChange={changeHidden}
-								/>
 								<Button
 									variant="outline"
 									size="sm"
@@ -739,6 +727,11 @@ export default function CompareClient({
 									Desmarcar todos
 								</Button>
 							</div>
+							<SupplierFilterChips
+								suppliers={allSuppliers}
+								hidden={hidden}
+								onChange={changeHidden}
+							/>
 						</CardHeader>
 						<CardContent>
 							{orderedMatches.length === 0 ? (
@@ -751,7 +744,6 @@ export default function CompareClient({
 								</div>
 							) : (
 								<ComparisonTable
-									suppliers={comparisonSuppliers}
 									rows={comparisonRows}
 									onToggleIncluded={(id, included) => {
 										const row = selectionRows.find((r) => r.id === id);

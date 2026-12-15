@@ -83,3 +83,11 @@ Grilling closed — all open questions resolved.
 2. Grill the user, one question at a time: does an order with items from several suppliers become one Pedido
    per representative? Does "confirmar" map to FINALIZED? Should the buyer get a notification with the forecast date?
 3. Spec → plan (Canvas) → approve → implement in waves.
+
+## Follow-up after production test (2026-12-14)
+- F-1: "Parecer da operação" shows only when economiaEstimada > 0 (done, uncommitted: parecer-panel.tsx + test).
+- F-2: product list shows the **top-3 offers per product** in fixed columns "1º / 2º / 3º" (supplier name + price;
+  1º green; click any to select) instead of one column per supplier.
+- F-3: supplier filter = always-visible strip of toggle chips (one per supplier) + "Todos"/"Nenhum", replacing the
+  dropdown menu. A hidden supplier leaves the per-row ranking (1º/2º/3º computed over visible suppliers only);
+  Melhor oferta and current ticks follow. Per comparison, not persisted.

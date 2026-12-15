@@ -5,11 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@/test/react";
 import { ComparisonTable, type ComparisonTableRow } from "./comparison-table";
 
-const suppliers = [
-	{ id: "alfa", name: "Fornecedor Alfa" },
-	{ id: "beta", name: "Fornecedor Beta" },
-];
-
 const rows: ComparisonTableRow[] = [
 	{
 		id: "parafuso",
@@ -17,11 +12,10 @@ const rows: ComparisonTableRow[] = [
 		meta: "SKU PAR-M6",
 		quantity: 4,
 		included: true,
-		offers: [
-			{ supplierId: "alfa", price: 0.6 },
-			{ supplierId: "beta", price: 0.45 },
+		top: [
+			{ supplierId: "beta", supplierName: "Fornecedor Beta", price: 0.45 },
+			{ supplierId: "alfa", supplierName: "Fornecedor Alfa", price: 0.6 },
 		],
-		bestPrice: 0.45,
 		selectedSupplierId: "alfa",
 		unmatched: false,
 	},
@@ -30,8 +24,7 @@ const rows: ComparisonTableRow[] = [
 		name: "Caneta Azul",
 		quantity: 1,
 		included: true,
-		offers: [{ supplierId: "alfa", price: 1.2 }],
-		bestPrice: 1.2,
+		top: [{ supplierId: "alfa", supplierName: "Fornecedor Alfa", price: 1.2 }],
 		selectedSupplierId: "alfa",
 		unmatched: false,
 	},
@@ -41,7 +34,6 @@ describe("mesa de comparação", () => {
 	it("marca só o menor preço, nomeia o vencedor e mostra travessão sem oferta", () => {
 		render(
 			<ComparisonTable
-				suppliers={suppliers}
 				rows={rows}
 				onToggleIncluded={vi.fn()}
 				onQuantityChange={vi.fn()}
@@ -65,10 +57,14 @@ describe("mesa de comparação", () => {
 		const parafuso = screen.getByRole("row", { name: /Parafuso M6/ });
 		expect(within(parafuso).getByText("Fornecedor Beta")).toBeInTheDocument();
 		expect(
-			screen.getByText("Sem oferta de Fornecedor Beta"),
-		).toBeInTheDocument();
+			screen
+				.getAllByRole("columnheader")
+				.map((h) => h.textContent?.slice(0, 2)),
+		).toEqual(expect.arrayContaining(["1º", "2º", "3º"]));
+		expect(screen.getAllByText("Sem oferta no 2º").length).toBe(1);
+		expect(screen.getAllByText("Sem oferta no 3º").length).toBe(2);
 		expect(
-			screen.getByText("Verde = menor preço da linha."),
+			screen.getByText(/Verde = menor preço da linha/),
 		).toBeInTheDocument();
 	});
 
@@ -76,7 +72,6 @@ describe("mesa de comparação", () => {
 		const onSelectSupplier = vi.fn();
 		render(
 			<ComparisonTable
-				suppliers={suppliers}
 				rows={rows}
 				onToggleIncluded={vi.fn()}
 				onQuantityChange={vi.fn()}
@@ -95,15 +90,13 @@ describe("mesa de comparação", () => {
 	it("mostra Sem oferta e desabilita o checkbox quando não há oferta", () => {
 		render(
 			<ComparisonTable
-				suppliers={suppliers}
 				rows={[
 					{
 						id: "x",
 						name: "Item raro",
 						quantity: 1,
 						included: false,
-						offers: [],
-						bestPrice: null,
+						top: [],
 						unmatched: true,
 					},
 				]}

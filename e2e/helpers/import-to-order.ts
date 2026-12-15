@@ -67,23 +67,22 @@ export class CompareScreen {
 		});
 	}
 
-	/** Célula "Melhor oferta" (última coluna) da linha. */
+	/** Célula "1º" (menor preço entre os fornecedores visíveis) da linha. */
 	bestOffer(item: string) {
-		return this.row(item).locator("td").last();
+		return this.row(item).locator("td").nth(3);
 	}
 
 	get requestButton() {
 		return this.page.getByRole("button", { name: /^Solicitar pedido \(/ });
 	}
 
+	/** Chip do fornecedor na faixa de filtro (aria-pressed = visível). */
+	supplierChip(supplier: string) {
+		return this.page.getByRole("button", { name: supplier, exact: true });
+	}
+
 	async toggleSupplier(supplier: string) {
-		await this.page.getByRole("button", { name: /^Fornecedores \(/ }).click();
-		// Teclado em vez de clique: com muitos fornecedores o menu rola e o item
-		// pode ficar fora da viewport para o click do Playwright.
-		const item = this.page.getByRole("menuitemcheckbox", { name: supplier });
-		await item.focus();
-		await this.page.keyboard.press("Space");
-		await this.page.keyboard.press("Escape");
+		await this.supplierChip(supplier).click();
 	}
 
 	async markAll() {

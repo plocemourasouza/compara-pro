@@ -13,9 +13,7 @@ test.describe("admin — lista de representantes", () => {
 		).toBeVisible({ timeout: 15_000 });
 	});
 
-	test("colunas: +Pedidos +Status, -Tipo -Responsável", async ({
-		page,
-	}) => {
+	test("colunas: +Pedidos +Status, -Tipo -Responsável", async ({ page }) => {
 		await expect(
 			page.getByRole("columnheader", { name: "Pedidos" }),
 		).toBeVisible();

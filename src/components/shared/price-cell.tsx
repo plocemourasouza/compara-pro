@@ -37,12 +37,15 @@ export function PriceOffer({
 	supplierName,
 	best,
 	selected = false,
+	showSupplier = false,
 	onSelect,
 }: {
 	price: number;
 	supplierName: string;
 	best: boolean;
 	selected?: boolean;
+	/** Prints the supplier name above the price (ranked columns). */
+	showSupplier?: boolean;
 	onSelect?: () => void;
 }) {
 	const name = best
@@ -56,11 +59,17 @@ export function PriceOffer({
 			aria-label={`${name}${pressed}`}
 			onClick={onSelect}
 			className={cn(
-				"inline-flex min-h-9 items-center gap-2 rounded-md px-2 py-1 text-left",
+				"inline-flex min-h-9 rounded-md px-2 py-1 text-left",
+				showSupplier ? "flex-col items-start" : "items-center gap-2",
 				best ? winningClass : "font-medium text-muted-foreground",
 				selected && !best && "ring-2 ring-primary",
 			)}
 		>
+			{showSupplier && (
+				<span className="max-w-40 truncate font-sans text-xs font-normal">
+					{supplierName}
+				</span>
+			)}
 			{formatCurrency(price)}
 			{best && (
 				<span className="inline-flex items-center gap-1 font-sans text-[10px] font-medium text-[#2f674c]">

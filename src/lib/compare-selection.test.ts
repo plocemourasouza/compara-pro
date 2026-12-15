@@ -10,6 +10,7 @@ import {
 	selectedCount,
 	sortNoOfferLast,
 	toggleRow,
+	topOffers,
 	unmarkAll,
 } from "./compare-selection";
 
@@ -189,5 +190,77 @@ describe("offerSummary", () => {
 			withOffer: 1,
 			withoutOffer: 2,
 		});
+	});
+});
+
+describe("topOffers", () => {
+	const five = row("r5", [
+		["sD", "Delta", 8],
+		["sB", "Bravo", 10],
+		["sA", "Alfa", 12],
+		["sC", "Charlie", 9],
+		["sE", "Echo", 11],
+	]);
+
+	it("returns the three cheapest offers, cheapest first", () => {
+		expect(topOffers(five.offers, none).map((o) => o.supplierId)).toEqual([
+			"sD",
+			"sC",
+			"sB",
+		]);
+	});
+
+	it("drops hidden suppliers before ranking, so the next ones move up", () => {
+		const out = topOffers(five.offers, new Set(["sD", "sC"]));
+		expect(out.map((o) => o.supplierId)).toEqual(["sB", "sE", "sA"]);
+	});
+
+	it("returns fewer than n when fewer offers are visible", () => {
+		expect(topOffers(r2.offers, none)).toHaveLength(1);
+		expect(topOffers(r2.offers, new Set(["sA"]))).toEqual([]);
+		expect(topOffers(r3.offers, none)).toEqual([]);
+	});
+
+	it("breaks price ties alphabetically and agrees with bestVisibleOffer", () => {
+		const tie = row("t", [
+			["sZ", "Zulu", 5],
+			["sA", "Alfa", 5],
+			["sM", "Mike", 5],
+		]);
+		const out = topOffers(tie.offers, none);
+		expect(out.map((o) => o.supplierName)).toEqual(["Alfa", "Mike", "Zulu"]);
+		expect(out[0]).toEqual(bestVisibleOffer(tie.offers, none));
+	});
+
+	it("honours a custom n", () => {
+		expect(topOffers(five.offers, none, 1)).toHaveLength(1);
+	});
+});
+
+describe("reconcileHidden with top-3", () => {
+	const five = row("r5", [
+		["sD", "Delta", 8],
+		["sB", "Bravo", 10],
+		["sA", "Alfa", 12],
+		["sC", "Charlie", 9],
+		["sE", "Echo", 11],
+	]);
+
+	it("falls back to the new 1st when the chosen supplier leaves the top 3", () => {
+		const sel = {
+			r5: { included: true, supplierId: "sB", quantity: 1 },
+		};
+		// sB is 3rd of five: still inside the top 3.
+		const out = reconcileHidden(sel, [five], none);
+		expect(out.r5?.supplierId).toBe("sB"); // still top 3, untouched
+		const cheaper = row("r5", [
+			["sD", "Delta", 8],
+			["sB", "Bravo", 10],
+			["sC", "Charlie", 9],
+			["sF", "Foxtrot", 7],
+		]);
+		const out2 = reconcileHidden(sel, [cheaper], none);
+		expect(out2.r5?.supplierId).toBe("sF"); // sB is now 4th
+		expect(out2.r5?.included).toBe(true);
 	});
 });
