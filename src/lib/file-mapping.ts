@@ -238,15 +238,29 @@ const CLIENT_ROW_KEYS: Record<string, string> = {
 	qtd: "quantity",
 };
 
+/** Used as target price only when the sheet has no "Preço Alvo" column. */
+const CLIENT_PRICE_FALLBACK_KEYS = new Set(["preco", "valor", "price"]);
+
 /** Maps a buyer spreadsheet row onto the keys the importer stores. */
 export function readClientRow(
 	row: Record<string, unknown>,
 ): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
+	let fallbackPrice: unknown;
 	for (const [key, value] of Object.entries(row)) {
-		const canonical = CLIENT_ROW_KEYS[normalizeHeader(key)];
+		const header = normalizeHeader(key);
+		const clean = typeof value === "string" ? value.trim() : value;
+		if (CLIENT_PRICE_FALLBACK_KEYS.has(header)) {
+			fallbackPrice ??= clean;
+			continue;
+		}
+		const canonical = CLIENT_ROW_KEYS[header];
 		if (!canonical) continue;
-		out[canonical] = typeof value === "string" ? value.trim() : value;
+		out[canonical] = clean;
+	}
+	// A plain "Preço"/"Valor" column is the buyer's reference price.
+	if (out.targetprice === undefined && fallbackPrice !== undefined) {
+		out.targetprice = fallbackPrice;
 	}
 	return out;
 }

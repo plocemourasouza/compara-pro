@@ -7,6 +7,7 @@ import {
 	detectHeaderRow,
 	type HeaderMapping,
 	normalizeHeader,
+	readClientRow,
 	SUPPLIER_FIELDS,
 } from "./file-mapping";
 
@@ -382,5 +383,36 @@ describe("buildRows", () => {
 			"137": "A",
 			"137 (coluna 3)": "B",
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// readClientRow — buyer price column
+// ---------------------------------------------------------------------------
+
+describe("readClientRow — target price", () => {
+	it("reads Preço Alvo as the target price", () => {
+		expect(
+			readClientRow({ Nome: "Café", "Preço Alvo": 18.9 }).targetprice,
+		).toBe(18.9);
+	});
+
+	it("falls back to Preço when there is no Preço Alvo column", () => {
+		expect(readClientRow({ Nome: "Café", Preço: 4.15 }).targetprice).toBe(4.15);
+	});
+
+	it("falls back to Valor when there is no Preço Alvo column", () => {
+		expect(readClientRow({ Nome: "Café", Valor: 7 }).targetprice).toBe(7);
+	});
+
+	it("keeps Preço Alvo when Preço is also present, in any column order", () => {
+		expect(
+			readClientRow({ Nome: "Café", "Preço Alvo": 18.9, Preço: 25 })
+				.targetprice,
+		).toBe(18.9);
+		expect(
+			readClientRow({ Nome: "Café", Preço: 25, "Preço Alvo": 18.9 })
+				.targetprice,
+		).toBe(18.9);
 	});
 });
