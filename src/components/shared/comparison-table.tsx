@@ -22,22 +22,26 @@ export interface ComparisonOffer {
 	price: number;
 }
 
-const RANKS = ["1º", "2º", "3º"] as const;
-
 export interface ComparisonTableRow {
 	id: string;
 	name: string;
 	meta?: string;
 	quantity: number;
 	included: boolean;
-	/** Cheapest visible offers, cheapest first (at most three). */
-	top: ComparisonOffer[];
+	/** Offers from the displayed supplier columns only. */
+	offers: ComparisonOffer[];
+	/** Lowest price among the displayed columns. */
+	winnerSupplierId?: string;
 	selectedSupplierId?: string;
 	unmatched: boolean;
 }
 
 interface ComparisonTableProps {
 	rows: ComparisonTableRow[];
+	/** Displayed supplier columns, in order. */
+	columns: Array<{ id: string; name: string }>;
+	/** Suppliers visible in the filter chips (to show the cap hint). */
+	totalVisibleSuppliers?: number;
 	onToggleIncluded: (id: string, included: boolean) => void;
 	onQuantityChange: (id: string, quantity: number) => void;
 	onSelectSupplier: (id: string, supplierId: string) => void;
@@ -49,6 +53,8 @@ const stickyCheck = "sticky left-0 z-10 w-10 bg-card group-hover:bg-muted";
 
 export function ComparisonTable({
 	rows,
+	columns,
+	totalVisibleSuppliers = columns.length,
 	onToggleIncluded,
 	onQuantityChange,
 	onSelectSupplier,
@@ -56,10 +62,16 @@ export function ComparisonTable({
 }: ComparisonTableProps) {
 	return (
 		<div className="space-y-3">
+			{totalVisibleSuppliers > columns.length && (
+				<p className="text-sm text-muted-foreground">
+					Mostrando {columns.length} de {totalVisibleSuppliers} fornecedores —
+					use os filtros para trocar.
+				</p>
+			)}
 			<Table>
 				<caption className="sr-only">
-					Os três menores preços unitários de cada item entre os fornecedores
-					visíveis, nas colunas 1º, 2º e 3º. O menor preço aparece em verde.
+					Preço unitário de cada item por fornecedor. O menor preço da linha
+					aparece em verde com o selo Melhor.
 				</caption>
 				<TableHeader>
 					<TableRow>
@@ -68,9 +80,14 @@ export function ComparisonTable({
 						</TableHead>
 						<TableHead className={stickyItem}>Item da lista</TableHead>
 						<TableHead>Quantidade</TableHead>
-						{RANKS.map((rank) => (
-							<TableHead key={rank}>
-								{rank}
+						{columns.map((column) => (
+							<TableHead key={column.id}>
+								<span
+									className="block max-w-40 truncate text-sm font-semibold text-foreground"
+									title={column.name}
+								>
+									{column.name}
+								</span>
 								<span className="mt-0.5 block text-xs font-normal text-muted-foreground">
 									Preço unitário
 								</span>
@@ -80,12 +97,13 @@ export function ComparisonTable({
 				</TableHeader>
 				<TableBody>
 					{rows.map((row) => {
-						const bestPrice = row.top[0]?.price;
-						const chosen = row.top.find(
+						const winner = row.offers.find(
+							(offer) => offer.supplierId === row.winnerSupplierId,
+						);
+						const chosen = row.offers.find(
 							(offer) => offer.supplierId === row.selectedSupplierId,
 						);
-						const above =
-							chosen && bestPrice != null ? chosen.price - bestPrice : 0;
+						const above = chosen && winner ? chosen.price - winner.price : 0;
 						return (
 							<TableRow key={row.id} className="group">
 								<TableCell className={stickyCheck}>
@@ -104,9 +122,19 @@ export function ComparisonTable({
 										<p className="text-xs text-muted-foreground">{row.meta}</p>
 									)}
 									{row.unmatched && (
-										<p className="mt-1 text-sm text-muted-foreground">
-											Sem oferta
-										</p>
+										<div className="mt-1 flex flex-wrap items-center gap-2">
+											<p className="text-sm text-muted-foreground">
+												Sem oferta
+											</p>
+											<Button
+												variant="outline"
+												size="sm"
+												onClick={() => onManualMatch?.(row.id)}
+											>
+												<Plus className="h-4 w-4" />
+												Buscar manualmente
+											</Button>
+										</div>
 									)}
 									{above > 0 && (
 										<p className="mt-1 text-xs text-destructive">
@@ -133,38 +161,31 @@ export function ComparisonTable({
 										/>
 									)}
 								</TableCell>
-								{RANKS.map((rank, index) => {
-									const offer = row.top[index];
-									if (offer) {
-										return (
-											<TableCell key={rank}>
+								{columns.map((column) => {
+									const offer = row.offers.find(
+										(o) => o.supplierId === column.id,
+									);
+									return (
+										<TableCell key={column.id}>
+											{offer ? (
 												<PriceOffer
 													price={offer.price}
 													supplierName={offer.supplierName}
-													showSupplier
-													best={index === 0}
-													selected={row.selectedSupplierId === offer.supplierId}
+													best={offer.supplierId === row.winnerSupplierId}
+													selected={
+														row.included &&
+														row.selectedSupplierId === offer.supplierId
+													}
 													onSelect={() =>
 														onSelectSupplier(row.id, offer.supplierId)
 													}
 												/>
-											</TableCell>
-										);
-									}
-									return (
-										<TableCell key={rank}>
-											{row.unmatched && index === 0 ? (
-												<Button
-													variant="outline"
-													size="sm"
-													onClick={() => onManualMatch?.(row.id)}
-												>
-													<Plus className="h-4 w-4" />
-													Buscar manualmente
-												</Button>
 											) : (
 												<span className="text-muted-foreground">
-													—<span className="sr-only">Sem oferta no {rank}</span>
+													—
+													<span className="sr-only">
+														Sem preço de {column.name}
+													</span>
 												</span>
 											)}
 										</TableCell>
@@ -175,13 +196,13 @@ export function ComparisonTable({
 					})}
 				</TableBody>
 			</Table>
-			<p className="flex items-center gap-2 text-sm text-muted-foreground">
+			<p className="flex items-center gap-2 text-xs text-muted-foreground">
 				<span
 					className="inline-block size-3 rounded-sm bg-success/10 ring-1 ring-success/30"
 					aria-hidden
 				/>
-				Verde = menor preço da linha (1º). Clique em qualquer preço para
-				escolher o fornecedor.
+				Verde = menor preço da linha. Clique em qualquer preço para escolher o
+				fornecedor.
 			</p>
 		</div>
 	);

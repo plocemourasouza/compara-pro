@@ -91,3 +91,9 @@ Grilling closed — all open questions resolved.
 - F-3: supplier filter = always-visible strip of toggle chips (one per supplier) + "Todos"/"Nenhum", replacing the
   dropdown menu. A hidden supplier leaves the per-row ranking (1º/2º/3º computed over visible suppliers only);
   Melhor oferta and current ticks follow. Per comparison, not persisted.
+- F-4 (2026-12-14, supersedes F-2 — user: "não ficou bom"): back to **one column per supplier, supplier name in the
+  header**. Columns = visible suppliers (chips from F-3); if more than 3 are visible, show the **3 that win the most
+  rows** (among visible), others swap in via the chips. Per row, the lowest price is the winner: **bold, green text,
+  light-green background, "Melhor" badge**; other prices neutral. Clicking any price selects that supplier. Drop the
+  1º/2º/3º columns. Fake supplier sheets for testing: docs/lista-precos-distribuidora-horizonte.xlsx,
+  docs/lista-precos-atacado-vale-verde.xlsx.

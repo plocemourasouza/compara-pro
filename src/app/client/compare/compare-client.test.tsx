@@ -65,7 +65,8 @@ const comparison = {
 	createdAt: "2026-12-14T00:00:00Z",
 	matches: [
 		match("m0", "Produto Sem Oferta", []),
-		// Arroz has four offers: Delta (13) falls outside the top 3.
+		// Four suppliers; Alfa and Beta win one row each, Gama and Delta none:
+		// Gama is capped out (ties alphabetical).
 		match("m1", "Arroz", [
 			offer("o1", alfa, 10),
 			offer("o2", beta, 12),
@@ -123,10 +124,13 @@ function rowOf(name: string) {
 	return row;
 }
 
-/** Rank cells: td 0 checkbox, 1 item, 2 quantity, 3..5 = 1º..3º. */
-function rankCell(name: string, rank: 1 | 2 | 3) {
-	const cell = rowOf(name).querySelectorAll("td")[rank + 2];
-	if (!cell) throw new Error(`célula ${rank}º ausente em ${name}`);
+/** Price cell of a supplier column: td 0 checkbox, 1 item, 2 quantity, 3.. suppliers. */
+function cellOf(name: string, supplier: string) {
+	const headers = screen.getAllByRole("columnheader");
+	const index = headers.findIndex((h) => h.textContent?.startsWith(supplier));
+	if (index < 0) throw new Error(`coluna ${supplier} ausente`);
+	const cell = rowOf(name).querySelectorAll("td")[index];
+	if (!cell) throw new Error(`célula ${supplier} ausente em ${name}`);
 	return cell as HTMLElement;
 }
 
@@ -174,60 +178,76 @@ describe("CompareClient: mesa de comparação", () => {
 		expect(checkbox("Feijão")).toBeChecked();
 		expect(checkbox("Produto Sem Oferta")).not.toBeChecked();
 		// Feijão: Beta (7) vence
-		expect(within(rowOf("Feijão")).getAllByText("Beta").length).toBeGreaterThan(
-			0,
-		);
+		expect(
+			within(cellOf("Feijão", "Beta")).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
 		fireEvent.click(screen.getByRole("button", { name: "Desmarcar todos" }));
 		expect(checkbox("Arroz")).not.toBeChecked();
 	});
 
-	it("mostra 1º, 2º e 3º com os três menores preços do produto", async () => {
+	it("uma coluna por fornecedor; com mais de 3, mostra os 3 que mais vencem", async () => {
 		await openDesk();
+		const headers = screen
+			.getAllByRole("columnheader")
+			.map((h) => h.textContent ?? "");
+		expect(headers.some((h) => h.startsWith("Alfa"))).toBe(true);
+		expect(headers.some((h) => h.startsWith("Beta"))).toBe(true);
+		// Gama e Delta vencem 0 linhas: empate resolvido em ordem alfabética.
+		expect(headers.some((h) => h.startsWith("Delta"))).toBe(true);
+		expect(headers.some((h) => h.startsWith("Gama"))).toBe(false);
+		expect(headers.some((h) => /^[123]º/.test(h))).toBe(false);
+		expect(
+			screen.getByText(/Mostrando 3 de 4 fornecedores/),
+		).toBeInTheDocument();
+		expect(cellOf("Arroz", "Alfa")).toHaveTextContent("R$ 10,00");
+		expect(cellOf("Arroz", "Delta")).toHaveTextContent("R$ 13,00");
+		// Feijão não tem preço de Delta
+		expect(cellOf("Feijão", "Delta")).toHaveTextContent("—");
+	});
+
+	it("destaca o vencedor da linha com selo Melhor; demais ficam neutros", async () => {
+		await openDesk();
+		const win = within(cellOf("Arroz", "Alfa")).getByRole("button");
+		expect(win).toHaveClass("bg-success/10", "text-success", "font-bold");
+		expect(win).toHaveTextContent("Melhor");
+		const other = within(cellOf("Arroz", "Beta")).getByRole("button");
+		expect(other).not.toHaveClass("text-success");
+		expect(other).not.toHaveTextContent("Melhor");
+		expect(
+			within(cellOf("Feijão", "Beta")).getByRole("button"),
+		).toHaveTextContent("Melhor");
+	});
+
+	it("ocultar um fornecedor recalcula colunas e vencedores", async () => {
+		await openDesk();
+		fireEvent.click(chip("Alfa"));
+		// Sem Alfa: Beta vence Feijão; Gama (11) vence Arroz e entra nas colunas.
+		await waitFor(() =>
+			expect(
+				within(cellOf("Arroz", "Gama")).getByRole("button"),
+			).toHaveTextContent("Melhor"),
+		);
 		expect(
 			screen
 				.getAllByRole("columnheader")
-				.map((h) => h.textContent?.slice(0, 2))
-				.filter((t) => t === "1º" || t === "2º" || t === "3º"),
-		).toEqual(["1º", "2º", "3º"]);
-		expect(rankCell("Arroz", 1)).toHaveTextContent("Alfa");
-		expect(rankCell("Arroz", 1)).toHaveTextContent("R$ 10,00");
-		expect(rankCell("Arroz", 2)).toHaveTextContent("Gama");
-		expect(rankCell("Arroz", 3)).toHaveTextContent("Beta");
-		expect(within(rowOf("Arroz")).queryByText("Delta")).not.toBeInTheDocument();
-		expect(within(rankCell("Arroz", 1)).getByRole("button")).toHaveClass(
-			"text-[#1f6041]",
-		);
-		expect(within(rankCell("Arroz", 2)).getByRole("button")).not.toHaveClass(
-			"text-[#1f6041]",
-		);
-		// Feijão tem 2 ofertas: 3º vazio
-		expect(rankCell("Feijão", 1)).toHaveTextContent("Beta");
-		expect(rankCell("Feijão", 3)).toHaveTextContent("—");
-	});
-
-	it("ocultar um fornecedor reordena o ranking dos visíveis", async () => {
-		await openDesk();
-		fireEvent.click(chip("Alfa"));
-		await waitFor(() => expect(rankCell("Arroz", 1)).toHaveTextContent("Gama"));
-		expect(rankCell("Arroz", 2)).toHaveTextContent("Beta");
-		expect(rankCell("Arroz", 3)).toHaveTextContent("Delta");
-		expect(rankCell("Feijão", 1)).toHaveTextContent("Beta");
-		expect(rankCell("Feijão", 2)).toHaveTextContent("—");
-		expect(
-			screen.getByRole("button", { name: "Alfa", pressed: false }),
-		).toBeInTheDocument();
+				.some((h) => h.textContent?.startsWith("Alfa")),
+		).toBe(false);
+		expect(screen.queryByText(/Mostrando/)).not.toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Todos" }));
-		await waitFor(() => expect(rankCell("Arroz", 1)).toHaveTextContent("Alfa"));
+		await waitFor(() =>
+			expect(
+				within(cellOf("Arroz", "Alfa")).getByRole("button"),
+			).toHaveTextContent("Melhor"),
+		);
 	});
 
-	it("clicar no 2º escolhe aquele fornecedor e marca a linha", async () => {
+	it("clicar em um preço que não é o melhor escolhe aquele fornecedor e marca a linha", async () => {
 		await openDesk();
-		fireEvent.click(within(rankCell("Arroz", 2)).getByRole("button"));
+		fireEvent.click(within(cellOf("Arroz", "Delta")).getByRole("button"));
 		expect(checkbox("Arroz")).toBeChecked();
-		expect(within(rankCell("Arroz", 2)).getByRole("button")).toHaveAttribute(
-			"aria-pressed",
-			"true",
-		);
+		expect(
+			within(cellOf("Arroz", "Delta")).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
 		fireEvent.click(screen.getByRole("button", { name: /^Solicitar pedido/ }));
 		await screen.findByRole("status");
 		const call = fetchMock.mock.calls.find(
@@ -237,22 +257,23 @@ describe("CompareClient: mesa de comparação", () => {
 			String(((call ?? [])[1] as RequestInit | undefined)?.body),
 		);
 		expect(body.groups).toEqual([
-			{ supplierId: "s3", selectedMatches: ["m1"], quantities: { m1: 3 } },
+			{ supplierId: "s4", selectedMatches: ["m1"], quantities: { m1: 3 } },
 		]);
 	});
 
-	it("ocultar o fornecedor escolhido volta para o novo 1º", async () => {
+	it("ocultar o fornecedor escolhido volta para o vencedor da linha", async () => {
 		await openDesk();
-		fireEvent.click(checkbox("Feijão")); // Beta (1º)
+		fireEvent.click(checkbox("Feijão")); // Beta vence
 		fireEvent.click(chip("Beta"));
 		await waitFor(() =>
-			expect(rankCell("Feijão", 1)).toHaveTextContent("Alfa"),
+			expect(
+				within(cellOf("Feijão", "Alfa")).getByRole("button"),
+			).toHaveTextContent("Melhor"),
 		);
 		expect(checkbox("Feijão")).toBeChecked();
-		expect(within(rankCell("Feijão", 1)).getByRole("button")).toHaveAttribute(
-			"aria-pressed",
-			"true",
-		);
+		expect(
+			within(cellOf("Feijão", "Alfa")).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
 	});
 
 	it("Nenhum esvazia o ranking e desmarca tudo", async () => {

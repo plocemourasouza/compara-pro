@@ -46,29 +46,66 @@ export function bestVisibleOffer(
 	return best;
 }
 
-const TOP_N = 3;
+export const MAX_COLUMNS = 3;
 
-/** The n cheapest visible offers, cheapest first; ties alphabetical. */
-export function topOffers(
-	offers: SelectionOffer[],
-	hidden: HiddenSuppliers,
-	n = TOP_N,
-): SelectionOffer[] {
-	return visible(offers, hidden)
-		.sort(
-			(a, b) =>
-				a.price - b.price ||
-				a.supplierName.localeCompare(b.supplierName, "pt-BR"),
-		)
-		.slice(0, n);
+export interface SupplierColumn {
+	id: string;
+	name: string;
 }
 
-function inTop(
+/**
+ * Supplier columns to display: every visible supplier, or, when more than `max`
+ * are visible, the `max` that win the most rows (lowest price among visible
+ * suppliers; ties alphabetical). Result is alphabetical by name.
+ */
+export function visibleColumns(
+	rows: SelectionRow[],
+	hidden: HiddenSuppliers,
+	max = MAX_COLUMNS,
+): SupplierColumn[] {
+	const names = new Map<string, string>();
+	const wins = new Map<string, number>();
+	for (const row of rows) {
+		for (const offer of visible(row.offers, hidden)) {
+			names.set(offer.supplierId, offer.supplierName);
+		}
+		const best = bestVisibleOffer(row.offers, hidden);
+		if (best) wins.set(best.supplierId, (wins.get(best.supplierId) ?? 0) + 1);
+	}
+	const byName = (a: SupplierColumn, b: SupplierColumn) =>
+		a.name.localeCompare(b.name, "pt-BR");
+	const all = [...names].map(([id, name]) => ({ id, name }));
+	if (all.length <= max) return all.sort(byName);
+	return all
+		.sort(
+			(a, b) => (wins.get(b.id) ?? 0) - (wins.get(a.id) ?? 0) || byName(a, b),
+		)
+		.slice(0, max)
+		.sort(byName);
+}
+
+/** Chip-hidden suppliers plus those capped out of the columns: what the table really shows. */
+export function displayHidden(
+	rows: SelectionRow[],
+	hidden: HiddenSuppliers,
+	max = MAX_COLUMNS,
+): Set<string> {
+	const shown = new Set(visibleColumns(rows, hidden, max).map((c) => c.id));
+	const out = new Set(hidden);
+	for (const row of rows) {
+		for (const offer of row.offers) {
+			if (!shown.has(offer.supplierId)) out.add(offer.supplierId);
+		}
+	}
+	return out;
+}
+
+function inColumns(
 	row: SelectionRow,
 	supplierId: string,
 	hidden: HiddenSuppliers,
 ): boolean {
-	return topOffers(row.offers, hidden).some((o) => o.supplierId === supplierId);
+	return visible(row.offers, hidden).some((o) => o.supplierId === supplierId);
 }
 
 function sheetQuantity(row: SelectionRow): number {
@@ -129,7 +166,7 @@ export function markAll(
 		out[row.id] = {
 			...current,
 			included: true,
-			supplierId: inTop(row, current.supplierId, hidden)
+			supplierId: inColumns(row, current.supplierId, hidden)
 				? current.supplierId
 				: best.supplierId,
 		};
@@ -144,7 +181,7 @@ export function unmarkAll(sel: SelectionMap): SelectionMap {
 	return out;
 }
 
-/** After the hidden set changes: re-point rows whose supplier left the top 3 to the new 1st, untick rows left with none. */
+/** After the hidden set changes: re-point rows whose supplier left the displayed columns to the row winner, untick rows left with none. */
 export function reconcileHidden(
 	sel: SelectionMap,
 	rows: SelectionRow[],
@@ -153,7 +190,7 @@ export function reconcileHidden(
 	const out: SelectionMap = { ...sel };
 	for (const row of rows) {
 		const current = out[row.id];
-		if (!current || inTop(row, current.supplierId, hidden)) continue;
+		if (!current || inColumns(row, current.supplierId, hidden)) continue;
 		const best = bestVisibleOffer(row.offers, hidden);
 		out[row.id] = best
 			? { ...current, supplierId: best.supplierId }

@@ -94,16 +94,24 @@ test.describe
 			).toBeDisabled();
 		});
 
-		test("ocultar fornecedor recalcula o ranking (1º) (e reaparece ao reexibir)", async () => {
+		test("ocultar fornecedor recalcula o vencedor da linha (e reaparece ao reexibir)", async () => {
 			const page = buyerPage;
 			const compare = new CompareScreen(page);
 
-			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(SUPPLIER_TWO);
-			await expect(compare.bestOffer(ITEM_PUMP)).toContainText(SUPPLIER_ONE);
+			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveAccessibleName(
+				new RegExp(SUPPLIER_TWO),
+			);
+			await expect(compare.bestOffer(ITEM_PUMP)).toHaveAccessibleName(
+				new RegExp(SUPPLIER_ONE),
+			);
 
 			await compare.toggleSupplier(SUPPLIER_TWO);
-			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(SUPPLIER_ONE);
-			await expect(compare.bestOffer(ITEM_CABLE)).toContainText(SUPPLIER_ONE);
+			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveAccessibleName(
+				new RegExp(SUPPLIER_ONE),
+			);
+			await expect(compare.bestOffer(ITEM_CABLE)).toHaveAccessibleName(
+				new RegExp(SUPPLIER_ONE),
+			);
 			await expect(compare.supplierChip(SUPPLIER_TWO)).toHaveAttribute(
 				"aria-pressed",
 				"false",
@@ -111,11 +119,9 @@ test.describe
 
 			// AC4: a visibilidade é estado da tela — recarregar restaura tudo.
 			await page.reload();
-			await expect(compare.bestOffer(ITEM_LANTERN)).toContainText(
-				SUPPLIER_TWO,
-				{
-					timeout: 30_000,
-				},
+			await expect(compare.bestOffer(ITEM_LANTERN)).toHaveAccessibleName(
+				new RegExp(SUPPLIER_TWO),
+				{ timeout: 30_000 },
 			);
 		});
 

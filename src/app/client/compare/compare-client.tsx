@@ -36,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
 	bestVisibleOffer,
 	chooseOffer,
+	displayHidden,
 	initialSelection,
 	markAll,
 	offerSummary,
@@ -46,8 +47,8 @@ import {
 	selectedCount,
 	sortNoOfferLast,
 	toggleRow,
-	topOffers,
 	unmarkAll,
+	visibleColumns,
 } from "@/lib/compare-selection";
 import { formatCurrency } from "@/lib/format";
 import { calcTotalSavings } from "@/lib/savings";
@@ -265,9 +266,20 @@ export default function CompareClient({
 		comparison?.matches ?? []
 	).map((match) => ({ ...toSelectionRow(match), match }));
 
+	const columns = visibleColumns(selectionRows, hidden);
+	/** Chip-hidden plus capped-out suppliers: what the table really displays. */
+	const shownHidden = displayHidden(selectionRows, hidden);
+	const totalVisible = visibleColumns(
+		selectionRows,
+		hidden,
+		Number.POSITIVE_INFINITY,
+	).length;
+
 	const changeHidden = (next: Set<string>) => {
 		setHidden(next);
-		setSelections((prev) => reconcileHidden(prev, selectionRows, next));
+		setSelections((prev) =>
+			reconcileHidden(prev, selectionRows, displayHidden(selectionRows, next)),
+		);
 	};
 
 	const getMatchTypeLabel = (type: string) => {
@@ -294,16 +306,16 @@ export default function CompareClient({
 				if (!matchesSearch) return false;
 			}
 			const hasOffer =
-				bestVisibleOffer(toSelectionRow(match).offers, hidden) !== null;
+				bestVisibleOffer(toSelectionRow(match).offers, shownHidden) !== null;
 			if (filterType === "MATCHED" && !hasOffer) return false;
 			if (filterType === "UNMATCHED" && hasOffer) return false;
 			return true;
 		}) || [];
 	const orderedMatches = sortNoOfferLast(
 		filteredMatches.map((match) => ({ ...toSelectionRow(match), match })),
-		hidden,
+		shownHidden,
 	).map((row) => row.match);
-	const summary = offerSummary(selectionRows, hidden);
+	const summary = offerSummary(selectionRows, shownHidden);
 	const tickedCount = selectedCount(selections);
 
 	const handleManualMatch = (clientProduct: ClientProduct) => {
@@ -369,7 +381,10 @@ export default function CompareClient({
 		]
 			.filter(Boolean)
 			.join(" · ");
-		const top = topOffers(toSelectionRow(match).offers, hidden);
+		const offers = toSelectionRow(match).offers.filter((o) =>
+			columns.some((c) => c.id === o.supplierId),
+		);
+		const winner = bestVisibleOffer(offers, new Set());
 		return {
 			id: match.id,
 			name: product.name,
@@ -378,9 +393,10 @@ export default function CompareClient({
 				selection?.quantity ??
 				(product.quantity && product.quantity > 0 ? product.quantity : 1),
 			included: selection?.included ?? false,
-			top,
+			offers,
+			winnerSupplierId: winner?.supplierId,
 			selectedSupplierId: selection?.supplierId,
-			unmatched: top.length === 0,
+			unmatched: offers.length === 0,
 		};
 	});
 
@@ -713,7 +729,11 @@ export default function CompareClient({
 									size="sm"
 									onClick={() =>
 										setSelections((prev) =>
-											markAll(orderedMatches.map(toSelectionRow), hidden, prev),
+											markAll(
+												orderedMatches.map(toSelectionRow),
+												shownHidden,
+												prev,
+											),
 										)
 									}
 								>
@@ -745,11 +765,13 @@ export default function CompareClient({
 							) : (
 								<ComparisonTable
 									rows={comparisonRows}
+									columns={columns}
+									totalVisibleSuppliers={totalVisible}
 									onToggleIncluded={(id, included) => {
 										const row = selectionRows.find((r) => r.id === id);
 										if (row)
 											setSelections((prev) =>
-												toggleRow(prev, row, included, hidden),
+												toggleRow(prev, row, included, shownHidden),
 											);
 									}}
 									onQuantityChange={(id, quantity) =>

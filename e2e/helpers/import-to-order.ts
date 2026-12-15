@@ -67,9 +67,9 @@ export class CompareScreen {
 		});
 	}
 
-	/** Célula "1º" (menor preço entre os fornecedores visíveis) da linha. */
+	/** Botão do preço vencedor (selo "Melhor") da linha; o nome acessível cita o fornecedor. */
 	bestOffer(item: string) {
-		return this.row(item).locator("td").nth(3);
+		return this.row(item).getByRole("button", { name: /menor preço de/ });
 	}
 
 	get requestButton() {

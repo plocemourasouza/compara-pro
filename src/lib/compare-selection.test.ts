@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	bestVisibleOffer,
 	chooseOffer,
+	displayHidden,
 	initialSelection,
 	markAll,
 	offerSummary,
@@ -10,8 +11,8 @@ import {
 	selectedCount,
 	sortNoOfferLast,
 	toggleRow,
-	topOffers,
 	unmarkAll,
+	visibleColumns,
 } from "./compare-selection";
 
 const none = new Set<string>();
@@ -193,74 +194,149 @@ describe("offerSummary", () => {
 	});
 });
 
-describe("topOffers", () => {
-	const five = row("r5", [
-		["sD", "Delta", 8],
-		["sB", "Bravo", 10],
-		["sA", "Alfa", 12],
-		["sC", "Charlie", 9],
-		["sE", "Echo", 11],
+describe("visibleColumns", () => {
+	// Alfa wins p1,p2; Bravo wins p3; Charlie wins p4; Delta never wins.
+	const p1 = row("p1", [
+		["sA", "Alfa", 1],
+		["sB", "Bravo", 2],
+		["sD", "Delta", 3],
 	]);
+	const p2 = row("p2", [
+		["sA", "Alfa", 1],
+		["sC", "Charlie", 2],
+		["sD", "Delta", 3],
+	]);
+	const p3 = row("p3", [
+		["sA", "Alfa", 5],
+		["sB", "Bravo", 2],
+		["sD", "Delta", 3],
+	]);
+	const p4 = row("p4", [
+		["sA", "Alfa", 5],
+		["sC", "Charlie", 2],
+		["sD", "Delta", 3],
+	]);
+	const rows = [p1, p2, p3, p4];
 
-	it("returns the three cheapest offers, cheapest first", () => {
-		expect(topOffers(five.offers, none).map((o) => o.supplierId)).toEqual([
-			"sD",
-			"sC",
+	it("returns every visible supplier, alphabetical, when at most max", () => {
+		expect(visibleColumns([p1], none).map((c) => c.name)).toEqual([
+			"Alfa",
+			"Bravo",
+			"Delta",
+		]);
+	});
+
+	it("caps at 3 keeping the suppliers that win the most rows", () => {
+		expect(visibleColumns(rows, none).map((c) => c.id)).toEqual([
+			"sA",
 			"sB",
+			"sC",
 		]);
 	});
 
-	it("drops hidden suppliers before ranking, so the next ones move up", () => {
-		const out = topOffers(five.offers, new Set(["sD", "sC"]));
-		expect(out.map((o) => o.supplierId)).toEqual(["sB", "sE", "sA"]);
-	});
-
-	it("returns fewer than n when fewer offers are visible", () => {
-		expect(topOffers(r2.offers, none)).toHaveLength(1);
-		expect(topOffers(r2.offers, new Set(["sA"]))).toEqual([]);
-		expect(topOffers(r3.offers, none)).toEqual([]);
-	});
-
-	it("breaks price ties alphabetically and agrees with bestVisibleOffer", () => {
-		const tie = row("t", [
-			["sZ", "Zulu", 5],
-			["sA", "Alfa", 5],
-			["sM", "Mike", 5],
+	it("breaks win-count ties alphabetically", () => {
+		// Bravo and Charlie win 1 each; with a 4th winner Delta (1) tie -> alphabetical cut.
+		const q1 = row("q1", [
+			["sA", "Alfa", 1],
+			["sB", "Bravo", 2],
 		]);
-		const out = topOffers(tie.offers, none);
-		expect(out.map((o) => o.supplierName)).toEqual(["Alfa", "Mike", "Zulu"]);
-		expect(out[0]).toEqual(bestVisibleOffer(tie.offers, none));
+		const q2 = row("q2", [
+			["sB", "Bravo", 1],
+			["sC", "Charlie", 2],
+		]);
+		const q3 = row("q3", [
+			["sC", "Charlie", 1],
+			["sD", "Delta", 2],
+		]);
+		const q4 = row("q4", [
+			["sD", "Delta", 1],
+			["sA", "Alfa", 2],
+		]);
+		expect(visibleColumns([q1, q2, q3, q4], none).map((c) => c.id)).toEqual([
+			"sA",
+			"sB",
+			"sC",
+		]);
 	});
 
-	it("honours a custom n", () => {
-		expect(topOffers(five.offers, none, 1)).toHaveLength(1);
+	it("hiding a supplier recomputes winners and swaps another column in", () => {
+		const out = visibleColumns(rows, new Set(["sA"]));
+		// Without Alfa: Bravo wins p1,p3; Charlie p2,p4; Delta none.
+		expect(out.map((c) => c.id)).toEqual(["sB", "sC", "sD"]);
+	});
+
+	it("returns [] when nothing is visible", () => {
+		expect(visibleColumns(rows, new Set(["sA", "sB", "sC", "sD"]))).toEqual([]);
 	});
 });
 
-describe("reconcileHidden with top-3", () => {
-	const five = row("r5", [
-		["sD", "Delta", 8],
-		["sB", "Bravo", 10],
-		["sA", "Alfa", 12],
-		["sC", "Charlie", 9],
-		["sE", "Echo", 11],
-	]);
-
-	it("falls back to the new 1st when the chosen supplier leaves the top 3", () => {
-		const sel = {
-			r5: { included: true, supplierId: "sB", quantity: 1 },
-		};
-		// sB is 3rd of five: still inside the top 3.
-		const out = reconcileHidden(sel, [five], none);
-		expect(out.r5?.supplierId).toBe("sB"); // still top 3, untouched
-		const cheaper = row("r5", [
-			["sD", "Delta", 8],
-			["sB", "Bravo", 10],
-			["sC", "Charlie", 9],
-			["sF", "Foxtrot", 7],
+describe("displayHidden", () => {
+	it("adds capped-out suppliers so the winner is picked among displayed columns", () => {
+		const p = row("p", [
+			["sA", "Alfa", 9],
+			["sB", "Bravo", 8],
+			["sC", "Charlie", 7],
+			["sD", "Delta", 1],
 		]);
-		const out2 = reconcileHidden(sel, [cheaper], none);
-		expect(out2.r5?.supplierId).toBe("sF"); // sB is now 4th
-		expect(out2.r5?.included).toBe(true);
+		const only = row("o", [
+			["sD", "Delta", 1],
+			["sA", "Alfa", 2],
+		]);
+		const eff = displayHidden([p, only, only], none);
+		expect(eff.has("sD")).toBe(false);
+		expect(eff.size).toBe(1);
+		expect(bestVisibleOffer(p.offers, eff)?.supplierId).toBe("sD");
+	});
+
+	it("a selection on a capped-out supplier falls back to the row winner", () => {
+		const a = row("a", [
+			["sA", "Alfa", 1],
+			["sB", "Bravo", 3],
+			["sD", "Delta", 2],
+		]);
+		const b = row("b", [
+			["sB", "Bravo", 1],
+			["sC", "Charlie", 3],
+			["sD", "Delta", 2],
+		]);
+		const c = row("c", [
+			["sC", "Charlie", 1],
+			["sA", "Alfa", 3],
+			["sD", "Delta", 2],
+		]);
+		const d = row("d", [
+			["sD", "Delta", 1],
+			["sA", "Alfa", 3],
+		]);
+		const rows = [a, b, c, d];
+		// Alfa, Bravo, Charlie, Delta win 1 each: Delta is cut alphabetically.
+		const eff = displayHidden(rows, none);
+		expect(eff.has("sD")).toBe(true);
+		let sel = chooseOffer(initialSelection([d]), "d", "sD");
+		sel = reconcileHidden(sel, [d], eff);
+		expect(sel.d?.supplierId).toBe("sA");
+	});
+});
+
+describe("reconcileHidden over displayed columns", () => {
+	it("keeps a chosen non-winner that is still displayed", () => {
+		const r = row("r", [
+			["sA", "Alfa", 5],
+			["sB", "Bravo", 9],
+		]);
+		const sel = { r: { included: true, supplierId: "sB", quantity: 1 } };
+		expect(reconcileHidden(sel, [r], none).r?.supplierId).toBe("sB");
+	});
+
+	it("falls back to the winner when the chosen supplier is hidden", () => {
+		const r = row("r", [
+			["sA", "Alfa", 5],
+			["sB", "Bravo", 9],
+			["sC", "Charlie", 7],
+		]);
+		const sel = { r: { included: true, supplierId: "sB", quantity: 1 } };
+		const out = reconcileHidden(sel, [r], new Set(["sB"]));
+		expect(out.r?.supplierId).toBe("sA");
+		expect(out.r?.included).toBe(true);
 	});
 });
