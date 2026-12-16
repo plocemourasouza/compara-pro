@@ -37,19 +37,19 @@ test.describe("cadastros — padrão lista → detalhe → editar", () => {
 		await dialog.getByRole("button", { name: /editar/i }).click();
 		await page.waitForURL(/\/admin\/users\/.+\/editar/, { timeout: 15_000 });
 		await expect(
-			page.getByRole("heading", { level: 1, name: /editar usuário/i }),
+			page.getByRole("heading", { level: 1, name: /editar administrador/i }),
 		).toBeVisible();
 	});
 
-	test("admin/users: Novo Usuário vai para a rota de cadastro", async ({
+	test("admin/users: Novo Administrador vai para a rota de cadastro", async ({
 		page,
 	}) => {
 		await loginAdmin(page);
 		await page.goto("/admin/users");
-		await page.getByRole("button", { name: /novo usuário/i }).click();
+		await page.getByRole("button", { name: /novo administrador/i }).click();
 		await page.waitForURL("**/admin/users/novo", { timeout: 15_000 });
 		await expect(
-			page.getByRole("heading", { level: 1, name: /criar novo usuário/i }),
+			page.getByRole("heading", { level: 1, name: /criar novo administrador/i }),
 		).toBeVisible();
 	});
 

@@ -115,6 +115,19 @@ async function teardown(prisma) {
 	});
 	await prisma.uploadHistory.deleteMany({ where: { id: { in: uploadIds } } });
 
+	// Listas de preço enviadas aos fornecedores E2E (upload-detail.spec.ts).
+	const supplierUploads = await prisma.uploadHistory.findMany({
+		where: { companyId: { in: supplierIds } },
+		select: { id: true },
+	});
+	const supplierUploadIds = supplierUploads.map((u) => u.id);
+	await prisma.uploadedProduct.deleteMany({
+		where: { uploadId: { in: supplierUploadIds } },
+	});
+	await prisma.uploadHistory.deleteMany({
+		where: { id: { in: supplierUploadIds } },
+	});
+
 	await prisma.product.deleteMany({
 		where: { companyId: { in: supplierIds } },
 	});

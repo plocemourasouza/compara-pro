@@ -36,7 +36,7 @@ test("admin cria usuário e usuário ativa no primeiro acesso", async ({
 
 	// Primeiro acesso: confirmar código + definir senha
 	await page.goto("/auth/primeiro-acesso");
-	await page.getByLabel("Email").fill(email);
+	await page.getByLabel("E-mail").fill(email);
 	await page
 		.locator('input[autocomplete="one-time-code"]')
 		.fill(code as string);

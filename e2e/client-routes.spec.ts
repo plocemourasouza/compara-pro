@@ -21,7 +21,10 @@ test("rotas do cliente renderizam sem erro", async ({ page }) => {
 
 	for (const route of ROUTES) {
 		await page.goto(route);
-		await expect(page.getByText("Painel Cliente")).toBeVisible({
+		// Layout do cliente renderizou (sem redirect/404) e a página montou o <h1>
+		// da área — num crash de render o Next troca o conteúdo pelo overlay de erro.
+		await expect(page.getByRole("main")).toBeVisible({ timeout: 15_000 });
+		await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible({
 			timeout: 15_000,
 		});
 		await expect(page).toHaveURL(new RegExp(`${route.replace(/\//g, "\\/")}$`));

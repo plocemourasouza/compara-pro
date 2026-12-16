@@ -26,9 +26,13 @@ test("rotas do fornecedor renderizam sem erro", async ({ page }) => {
 	for (const route of ROUTES) {
 		await page.goto(route);
 		// Layout do fornecedor renderizou (não redirecionou / não 404).
-		await expect(page.getByText("Painel do Representante")).toBeVisible({
-			timeout: 15_000,
-		});
+		await expect(page.getByRole("main")).toBeVisible({ timeout: 15_000 });
+		// Cabeçalho do layout com a sessão do representante: prova que a rota não
+		// redirecionou para o login nem caiu em 404/erro. (/supplier/upload não
+		// tem <h1>, por isso o marcador é o menu do usuário, comum a todas.)
+		await expect(
+			page.getByRole("main").getByRole("button", { name: /Representante Demo/ }),
+		).toBeVisible({ timeout: 15_000 });
 		await expect(page).toHaveURL(new RegExp(`${route.replace(/\//g, "\\/")}$`));
 	}
 
