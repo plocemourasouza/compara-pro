@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { scopedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { preOrderScopeWhere } from "@/lib/services/pre-order-scope";
 
 export async function GET() {
 	try {
@@ -29,6 +30,15 @@ export async function GET() {
 		}
 
 		const companyId = { in: companyIds };
+		// Pedidos: o mesmo recorte da lista de Pedidos. Um fornecedor pode ter
+		// várias agências e cada Pedido é de uma só; o ADMIN (suporte) vê todas.
+		const preOrderWhere =
+			user.area === "ADMIN"
+				? { supplierId: companyId }
+				: preOrderScopeWhere(
+						{ representativeId: user.company?.id, supplierIds: companyIds },
+						"REPRESENTATIVE",
+					);
 		const [
 			productsActive,
 			productsTotal,
@@ -60,11 +70,11 @@ export async function GET() {
 			}),
 			prisma.preOrder.groupBy({
 				by: ["status"],
-				where: { supplierId: companyId },
+				where: preOrderWhere,
 				_count: { status: true },
 			}),
 			prisma.preOrder.aggregate({
-				where: { supplierId: companyId, status: "FINALIZED" },
+				where: { ...preOrderWhere, status: "FINALIZED" },
 				_sum: { totalAmount: true },
 			}),
 			// Parcial: só o valor dos itens atendidos entra no confirmado.
@@ -72,7 +82,7 @@ export async function GET() {
 				where: {
 					status: "ACCEPTED",
 					deletedAt: null,
-					preOrder: { supplierId: companyId, status: "PARTIAL" },
+					preOrder: { ...preOrderWhere, status: "PARTIAL" },
 				},
 				_sum: { totalPrice: true },
 			}),
@@ -84,7 +94,7 @@ export async function GET() {
 				select: { clientCompanyId: true },
 			}),
 			prisma.preOrder.findMany({
-				where: { supplierId: companyId },
+				where: preOrderWhere,
 				orderBy: { createdAt: "desc" },
 				take: 5,
 				select: {
@@ -104,10 +114,10 @@ export async function GET() {
 					baselinePrice: { not: null },
 					deletedAt: null,
 					OR: [
-						{ preOrder: { supplierId: companyId, status: "FINALIZED" } },
+						{ preOrder: { ...preOrderWhere, status: "FINALIZED" } },
 						{
 							status: "ACCEPTED",
-							preOrder: { supplierId: companyId, status: "PARTIAL" },
+							preOrder: { ...preOrderWhere, status: "PARTIAL" },
 						},
 					],
 				},
@@ -127,7 +137,7 @@ export async function GET() {
 				orderBy: { uploadedAt: "desc" },
 			}),
 			prisma.preOrder.findMany({
-				where: { supplierId: companyId, status: "ACTIVE" },
+				where: { ...preOrderWhere, status: "ACTIVE" },
 				orderBy: { createdAt: "desc" },
 				take: 5,
 				select: {

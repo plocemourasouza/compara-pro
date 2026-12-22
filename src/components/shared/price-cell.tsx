@@ -2,7 +2,10 @@ import { Check } from "lucide-react";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const winningClass = "bg-[#edf6ef] font-mono font-semibold text-[#1f6041]";
+// Small text on the success tint uses the stronger green: `text-success` on
+// `bg-success/10` stays under 4.5:1.
+const winningClass =
+	"bg-success/10 font-mono font-semibold text-success-strong";
 
 export function WinningPrice({
 	price,
@@ -22,8 +25,8 @@ export function WinningPrice({
 			)}
 		>
 			{formatCurrency(price)}
-			<span className="inline-flex items-center gap-1 font-sans text-[10px] font-medium text-[#2f674c]">
-				<span className="inline-grid size-[15px] place-items-center rounded-full bg-[#d7ebdc]">
+			<span className="inline-flex items-center gap-1 font-sans text-[10px] font-medium text-success-strong">
+				<span className="inline-grid size-[15px] place-items-center rounded-full bg-success/20">
 					<Check className="size-2.5" aria-hidden />
 				</span>
 				{label}
@@ -58,14 +61,14 @@ export function PriceOffer({
 			className={cn(
 				"inline-flex min-h-9 flex-col items-start rounded-md px-2 py-1 text-left font-mono",
 				best
-					? "bg-success/10 font-bold text-success"
+					? "bg-success/10 font-bold text-success-strong"
 					: "font-medium text-foreground/80",
 				selected && "ring-2 ring-primary",
 			)}
 		>
 			{formatCurrency(price)}
 			{best && (
-				<span className="mt-0.5 inline-flex items-center gap-1 font-sans text-[10px] font-medium text-success">
+				<span className="mt-0.5 inline-flex items-center gap-1 font-sans text-[10px] font-medium text-success-strong">
 					<Check className="size-2.5" aria-hidden />
 					Melhor
 				</span>

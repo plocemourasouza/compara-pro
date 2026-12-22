@@ -67,9 +67,7 @@ test.describe("upload de fornecedor (catálogo)", () => {
 		await page.waitForURL("**/admin", { timeout: 20_000 });
 
 		// Resolve o fornecedor isolado pela API de admin.
-		const companiesRes = await page.request.get(
-			"/api/companies?type=SUPPLIER",
-		);
+		const companiesRes = await page.request.get("/api/companies?type=SUPPLIER");
 		expect(companiesRes.status()).toBe(200);
 		const body = (await companiesRes.json()) as
 			| { id: string; name: string }[]
@@ -91,7 +89,11 @@ test.describe("upload de fornecedor (catálogo)", () => {
 					price: "Preço",
 				}),
 				supplierCompanyId: supplier?.id ?? "",
-				file: { name: fileName, mimeType: "text/csv", buffer: Buffer.from(csv) },
+				file: {
+					name: fileName,
+					mimeType: "text/csv",
+					buffer: Buffer.from(csv),
+				},
 			},
 		});
 		expect(uploadRes.status(), await uploadRes.text()).toBe(200);

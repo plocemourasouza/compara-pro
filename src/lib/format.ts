@@ -1,3 +1,5 @@
+import { parseCellNumber } from "@/lib/services/parsing-utils";
+
 const BRL = new Intl.NumberFormat("pt-BR", {
 	style: "currency",
 	currency: "BRL",
@@ -8,8 +10,9 @@ export function formatCurrency(value: number): string {
 }
 
 /**
- * Shows a spreadsheet price as BRL. Column names and other text stay as written.
- * Accepts a raw number from Excel or a pt-BR amount such as "12,50" or "1.234,56".
+ * Shows a spreadsheet price as BRL, read by the importer's own parser so the
+ * preview and the stored value agree. Column names, other text and a cell the
+ * importer rejects stay as written.
  */
 export function formatImportedPrice(value: unknown): string {
 	if (typeof value === "number") {
@@ -17,21 +20,10 @@ export function formatImportedPrice(value: unknown): string {
 	}
 	const text = String(value ?? "").trim();
 	if (text === "") return "";
-	const amount = parseImportedAmount(text);
-	return amount === null ? text : formatCurrency(amount);
-}
-
-function parseImportedAmount(text: string): number | null {
-	const bare = text.replace(/^R\$\s*/i, "").trim();
-	if (!/^-?\d[\d.,]*$/.test(bare)) return null;
-	const lastComma = bare.lastIndexOf(",");
-	const lastDot = bare.lastIndexOf(".");
-	const normalized =
-		lastComma > lastDot
-			? bare.replace(/\./g, "").replace(",", ".")
-			: bare.replace(/,/g, "");
-	const amount = Number(normalized);
-	return Number.isFinite(amount) ? amount : null;
+	const amount = parseCellNumber(text);
+	return amount === undefined || Number.isNaN(amount)
+		? text
+		: formatCurrency(amount);
 }
 
 /** Renders a percent that may be null (zero-denominator) as an em dash. */

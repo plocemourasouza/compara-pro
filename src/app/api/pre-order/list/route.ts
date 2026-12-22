@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
-import { AuthError, requireAuth } from "@/lib/auth-server";
+import { requireAuth } from "@/lib/auth-server";
+import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
 import { PreOrderService } from "@/lib/services/pre-order-service";
 
 export async function GET(request: NextRequest) {
@@ -24,7 +25,12 @@ export async function GET(request: NextRequest) {
 				? await getRepresentedSupplierIds(user)
 				: [];
 		const result = await PreOrderService.listPreOrders(
-			{ clientId: user.company?.id ?? null, supplierIds },
+			{
+				clientId: user.company?.id ?? null,
+				supplierIds,
+				representativeId:
+					user.area === "REPRESENTATIVE" ? (user.company?.id ?? null) : null,
+			},
 			user.area as "CLIENT" | "REPRESENTATIVE" | "ADMIN",
 			page,
 			Math.min(limit, 50), // Max 50 per page
@@ -32,22 +38,6 @@ export async function GET(request: NextRequest) {
 
 		return NextResponse.json(result);
 	} catch (error) {
-		console.error("List pre-orders error:", error);
-
-		if (error instanceof AuthError) {
-			return NextResponse.json(
-				{ error: error.message },
-				{ status: error.status },
-			);
-		}
-
-		if (error instanceof Error) {
-			return NextResponse.json({ error: error.message }, { status: 400 });
-		}
-
-		return NextResponse.json(
-			{ error: "Erro interno do servidor" },
-			{ status: 500 },
-		);
+		return lifecycleErrorResponse(error, "List pre-orders");
 	}
 }

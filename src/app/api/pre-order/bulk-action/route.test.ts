@@ -41,6 +41,9 @@ function post(body: unknown) {
 	);
 }
 
+// Escopo do representante: a agência do usuário e os fornecedores dela.
+const OWNER = { representativeId: "rep-1", supplierIds: ["sup-1"] };
+
 describe("POST /api/pre-order/bulk-action", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -70,7 +73,7 @@ describe("POST /api/pre-order/bulk-action", () => {
 		expect(json.updatedCount).toBe(2);
 		expect(typeof json.message).toBe("string");
 		expect(lifecycle.respond).toHaveBeenCalledTimes(2);
-		expect(lifecycle.respond).toHaveBeenCalledWith("a", ["sup-1"], {
+		expect(lifecycle.respond).toHaveBeenCalledWith("a", OWNER, {
 			action: "CONFIRM",
 			deliveryForecast: "2999-01-01",
 		});
@@ -85,7 +88,7 @@ describe("POST /api/pre-order/bulk-action", () => {
 		});
 
 		expect(res.status).toBe(200);
-		expect(lifecycle.respond).toHaveBeenCalledWith("a", ["sup-1"], {
+		expect(lifecycle.respond).toHaveBeenCalledWith("a", OWNER, {
 			action: "REJECT",
 			reason: "Sem estoque",
 		});
@@ -143,7 +146,7 @@ describe("POST /api/pre-order/bulk-action", () => {
 		expect(res.status).toBe(409);
 		expect(lifecycle.assertRespondable).toHaveBeenCalledWith(
 			["a", "b", "c"],
-			["sup-1"],
+			OWNER,
 		);
 		expect(lifecycle.respond).not.toHaveBeenCalled();
 	});
@@ -158,6 +161,44 @@ describe("POST /api/pre-order/bulk-action", () => {
 			notes: "x",
 		});
 		expect(res.status).toBe(403);
+		expect(lifecycle.respond).not.toHaveBeenCalled();
+	});
+
+	it("403: outra agência do mesmo fornecedor não responde em lote (nada é aplicado)", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(
+			fakeUser("REPRESENTATIVE", "rep-2") as never,
+		);
+		// O pré-voo recusa quando a agência do escopo não é a dona dos Pedidos.
+		lifecycle.assertRespondable.mockImplementation(
+			async (_ids: string[], scope: { representativeId?: string | null }) => {
+				if (scope.representativeId !== "rep-1") {
+					throw new lifecycle.ForbiddenError();
+				}
+			},
+		);
+
+		const res = await post({
+			preOrderIds: ["a", "b"],
+			action: "APPROVE",
+			deliveryForecast: "2999-01-01",
+		});
+
+		expect(res.status).toBe(403);
+		expect(lifecycle.assertRespondable).toHaveBeenCalledWith(["a", "b"], {
+			representativeId: "rep-2",
+			supplierIds: ["sup-1"],
+		});
+		expect(lifecycle.respond).not.toHaveBeenCalled();
+	});
+
+	it("400: mais de 100 pedidos em uma única chamada", async () => {
+		const res = await post({
+			preOrderIds: Array.from({ length: 101 }, (_, i) => `po-${i}`),
+			action: "REJECT",
+			notes: "x",
+		});
+		expect(res.status).toBe(400);
+		expect(lifecycle.assertRespondable).not.toHaveBeenCalled();
 		expect(lifecycle.respond).not.toHaveBeenCalled();
 	});
 

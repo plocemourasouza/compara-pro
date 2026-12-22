@@ -13,7 +13,7 @@ interface FunnelCardProps {
 	funnel: FunnelData;
 }
 
-// Gradiente de progresso: chart-1 (entrada) → success (finalizado).
+// Gradiente de progresso: chart-1 (entrada) → success (confirmado).
 const STAGE_COLORS = [
 	"var(--chart-1)",
 	"var(--chart-5)",
@@ -31,7 +31,7 @@ export function FunnelCard({ funnel }: FunnelCardProps) {
 		{ label: "Listas de clientes enviadas", value: funnel.requirementUploads },
 		{ label: "Comparações geradas", value: funnel.comparisons },
 		{ label: "Pedidos criados", value: funnel.preOrdersCreated },
-		{ label: "Pedidos finalizados", value: funnel.preOrdersFinalized },
+		{ label: "Pedidos confirmados", value: funnel.preOrdersFinalized },
 	];
 	const max = Math.max(...stages.map((s) => s.value), 1);
 	const isEmpty = stages.every((s) => s.value === 0);
@@ -44,7 +44,7 @@ export function FunnelCard({ funnel }: FunnelCardProps) {
 					Funil de conversão
 				</CardTitle>
 				<CardDescription>
-					Do upload do cliente ao pedido finalizado
+					Do upload do cliente ao pedido confirmado
 				</CardDescription>
 			</CardHeader>
 			<CardContent>

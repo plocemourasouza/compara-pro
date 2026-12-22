@@ -1,16 +1,45 @@
 import { z } from "zod";
 
+// ---- Input bounds ----
+// Generous for the designed case (a 500-line list split across suppliers) and
+// tight enough that one request cannot carry unbounded work.
+
+/** Lines of one Pedido, and of one creation batch across all its suppliers. */
+export const MAX_ITEMS = 5000;
+/** Suppliers (one Pedido each) in a single creation batch. */
+export const MAX_SUPPLIER_GROUPS = 200;
+/** `PreOrderItem.quantity` is a Postgres INT4. */
+export const MAX_QUANTITY = 2_147_483_647;
+/** Pedidos answered by one bulk-action call. */
+export const MAX_BULK_PRE_ORDERS = 100;
+/** Ids are cuids (25 chars); anything far longer is not an id. */
+export const MAX_ID_LENGTH = 100;
+/** Buyer's free-text note on the Pedido. */
+export const MAX_NOTES = 2000;
+/** Shown to the buyer as is: it names the field and the limit. */
+export const NOTES_TOO_LONG = `As observações podem ter no máximo ${MAX_NOTES} caracteres`;
+
+const itemIds = z.array(z.string().max(MAX_ID_LENGTH)).max(MAX_ITEMS);
+const quantity = z
+	.number()
+	.int()
+	.positive("Quantidade deve ser positiva")
+	.max(MAX_QUANTITY);
+const quantities = z
+	.record(z.string().max(MAX_ID_LENGTH), quantity)
+	.refine((map) => Object.keys(map).length <= MAX_ITEMS, "Dados inválidos");
+const buyerNotes = z.string().max(MAX_NOTES, NOTES_TOO_LONG);
+
 // Pre-order creation schema
 export const createPreOrderSchema = z.object({
-	comparisonId: z.string().min(1, "Comparison ID é obrigatório"),
-	supplierId: z.string().min(1, "Supplier ID é obrigatório"),
-	selectedMatches: z
-		.array(z.string())
-		.min(1, "Pelo menos um produto deve ser selecionado"),
-	notes: z.string().optional(),
-	quantities: z
-		.record(z.string(), z.number().positive("Quantidade deve ser positiva"))
-		.optional(),
+	comparisonId: z
+		.string()
+		.min(1, "Comparison ID é obrigatório")
+		.max(MAX_ID_LENGTH),
+	supplierId: z.string().min(1, "Supplier ID é obrigatório").max(MAX_ID_LENGTH),
+	selectedMatches: itemIds.min(1, "Pelo menos um produto deve ser selecionado"),
+	notes: buyerNotes.optional(),
+	quantities: quantities.optional(),
 });
 
 // Pre-order response schema
@@ -30,21 +59,27 @@ export const preOrderItemSchema = z.object({
 // Batch creation — one or more pre-orders (grouped by supplier) in a single action
 export const createPreOrderBatchSchema = z
 	.object({
-		comparisonId: z.string().min(1, "Comparison ID é obrigatório"),
+		comparisonId: z
+			.string()
+			.min(1, "Comparison ID é obrigatório")
+			.max(MAX_ID_LENGTH),
 		groups: z
 			.array(
 				z.object({
-					supplierId: z.string().min(1, "Supplier ID é obrigatório"),
-					selectedMatches: z
-						.array(z.string())
-						.min(1, "Pelo menos um produto deve ser selecionado"),
-					quantities: z
-						.record(z.string(), z.number().int().positive())
-						.optional(),
+					supplierId: z
+						.string()
+						.min(1, "Supplier ID é obrigatório")
+						.max(MAX_ID_LENGTH),
+					selectedMatches: itemIds.min(
+						1,
+						"Pelo menos um produto deve ser selecionado",
+					),
+					quantities: quantities.optional(),
 				}),
 			)
-			.min(1, "Pelo menos um fornecedor deve ser selecionado"),
-		notes: z.string().optional(),
+			.min(1, "Pelo menos um fornecedor deve ser selecionado")
+			.max(MAX_SUPPLIER_GROUPS),
+		notes: buyerNotes.optional(),
 	})
 	.superRefine((data, ctx) => {
 		const suppliers = new Set<string>();
@@ -64,6 +99,13 @@ export const createPreOrderBatchSchema = z
 			}
 			suppliers.add(group.supplierId);
 			for (const id of group.selectedMatches) matches.add(id);
+		}
+		if (matches.size > MAX_ITEMS) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["groups"],
+				message: "Dados inválidos",
+			});
 		}
 	});
 
@@ -129,9 +171,18 @@ export function makeRespondPreOrderSchema(
 		z.object({
 			action: z.literal("PARTIAL"),
 			deliveryForecast,
-			acceptedItemIds: z.array(z.string().min(1)).min(1),
+			acceptedItemIds: z
+				.array(z.string().min(1).max(MAX_ID_LENGTH))
+				.min(1)
+				.max(MAX_ITEMS),
 			notFulfilled: z
-				.array(z.object({ itemId: z.string().min(1), reason: optionalText }))
+				.array(
+					z.object({
+						itemId: z.string().min(1).max(MAX_ID_LENGTH),
+						reason: optionalText,
+					}),
+				)
+				.max(MAX_ITEMS)
 				.optional(),
 			note: optionalText,
 		}),
@@ -146,7 +197,13 @@ export const cancelPreOrderSchema = z.object({ reason: optionalText });
 export function makeBulkActionSchema(today: () => string = todayInSaoPaulo) {
 	return z
 		.object({
-			preOrderIds: z.array(z.string()).min(1),
+			preOrderIds: z
+				.array(z.string().max(MAX_ID_LENGTH))
+				.min(1)
+				.max(
+					MAX_BULK_PRE_ORDERS,
+					`Selecione no máximo ${MAX_BULK_PRE_ORDERS} pedidos por vez`,
+				),
 			action: z.enum(["APPROVE", "REJECT"]),
 			notes: z.string().max(MAX_TEXT, "Texto muito longo").optional(),
 			deliveryForecast: z.string().optional(),

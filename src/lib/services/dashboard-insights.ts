@@ -1,4 +1,4 @@
-import type { Prisma } from "@/generated/prisma";
+import { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { calcItemSavings } from "@/lib/savings";
 
@@ -18,13 +18,23 @@ const TOP_SUPPLIERS = 6;
 
 export type InsightsScope =
 	| { kind: "admin" }
-	| { kind: "representative"; supplierCompanyIds: string[] }
+	| {
+			kind: "representative";
+			supplierCompanyIds: string[];
+			/**
+			 * Agência do usuário. Um fornecedor pode ter várias agências e cada
+			 * Pedido é de uma só (`PreOrder.representativeId`). Ausente = suporte
+			 * do ADMIN, que vê os Pedidos de todas as agências.
+			 */
+			representativeCompanyId?: string;
+	  }
 	| { kind: "client"; clientCompanyId: string };
 
 export interface FunnelData {
 	requirementUploads: number;
 	comparisons: number;
 	preOrdersCreated: number;
+	/** Confirmados: FINALIZED + PARTIAL, como os cards dos painéis. */
 	preOrdersFinalized: number;
 }
 
@@ -176,7 +186,7 @@ function emptyLeaderboards(): LeaderboardsData {
 
 type PartialAcceptedRow = {
 	totalPrice: number;
-	preOrder: { supplierId: string; clientId: string };
+	preOrder: { supplierId: string; clientId: string; representativeId: string };
 };
 
 /** Itens ATENDIDOS de Pedidos Parciais: só eles contam como valor confirmado. */
@@ -191,7 +201,9 @@ function fetchPartialAccepted(
 		},
 		select: {
 			totalPrice: true,
-			preOrder: { select: { supplierId: true, clientId: true } },
+			preOrder: {
+				select: { supplierId: true, clientId: true, representativeId: true },
+			},
 		},
 	});
 }
@@ -201,7 +213,9 @@ function sumPartial(rows: PartialAcceptedRow[]): number {
 }
 
 /** Soma o valor atendido dos Parciais ao groupBy de FINALIZED, reordena e limita. */
-function mergePartialTotals<K extends "supplierId" | "clientId">(
+function mergePartialTotals<
+	K extends "supplierId" | "clientId" | "representativeId",
+>(
 	key: K,
 	raw: Array<Record<K, string> & { _sum: { totalAmount: number | null } }>,
 	partial: PartialAcceptedRow[],
@@ -333,12 +347,68 @@ async function buildSupplierBars(
 	}));
 }
 
+/**
+ * Comparação mais recente de cada lista do cliente. Rodadas antigas da mesma
+ * demanda não entram de novo em taxa, funil nem economia estimada.
+ */
+function fetchLatestComparisons(clientCompanyId: string) {
+	return prisma.comparison.findMany({
+		where: { clientId: clientCompanyId },
+		distinct: ["clientUploadId"],
+		orderBy: [{ clientUploadId: "asc" }, { createdAt: "desc" }],
+		select: { id: true, totalProducts: true },
+	});
+}
+
+/**
+ * Economia estimada: (preço-alvo − melhor preço) × quantidade, somada sobre os
+ * itens com preço-alvo dessas comparações. Item sem quantidade conta 1 unidade,
+ * como na criação do Pedido. Mesma conta de `calcItemSavings`, agregada no
+ * banco: o painel consulta isso a cada poucos segundos e a soma devolve uma
+ * linha, em vez de carregar todos os itens de todas as listas.
+ */
+async function sumEstimatedSavings(comparisonIds: string[]): Promise<number> {
+	if (comparisonIds.length === 0) return 0;
+	const rows = await prisma.$queryRaw<{ total: number | null }[]>`
+		SELECT COALESCE(
+			SUM(
+				GREATEST(up."targetPrice" - cm."bestPrice", 0) * COALESCE(up."quantity", 1)
+			),
+			0
+		) AS total
+		FROM "comparison_matches" cm
+		JOIN "uploaded_products" up ON up."id" = cm."clientProductId"
+		WHERE cm."comparisonId" IN (${Prisma.join(comparisonIds)})
+			AND up."targetPrice" IS NOT NULL
+			AND cm."bestPrice" IS NOT NULL
+	`;
+	return Number(rows[0]?.total) || 0;
+}
+
+/**
+ * Números do comprador na base por lista, a mesma dos insights: comparações
+ * (uma por lista, a mais recente) e a economia estimada delas.
+ */
+export async function summarizeClientComparisons(
+	clientCompanyId: string,
+): Promise<{ comparisons: number; estimatedSavings: number }> {
+	if (!clientCompanyId) return { comparisons: 0, estimatedSavings: 0 };
+	const latest = await fetchLatestComparisons(clientCompanyId);
+	return {
+		comparisons: latest.length,
+		estimatedSavings: await sumEstimatedSavings(latest.map((row) => row.id)),
+	};
+}
+
 export async function buildDashboardInsights(
 	scope: InsightsScope,
 ): Promise<DashboardInsights> {
 	if (scope.kind === "admin") return buildAdminInsights();
 	if (scope.kind === "representative") {
-		return buildRepresentativeInsights(scope.supplierCompanyIds);
+		return buildRepresentativeInsights(
+			scope.supplierCompanyIds,
+			scope.representativeCompanyId,
+		);
 	}
 	return buildClientInsights(scope.clientCompanyId);
 }
@@ -363,7 +433,7 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		lowConfidenceCount,
 		pendingLinkRequests,
 		agingLinkRequests,
-		finalizedBySupplierBase,
+		finalizedByRepresentativeBase,
 		repLinks,
 		topClientsBase,
 		uploadsTotal,
@@ -412,17 +482,14 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		prisma.supplierLinkRequest.count({
 			where: { status: "PENDING", createdAt: { lt: agingBefore } },
 		}),
+		// Cada Pedido pertence a uma única agência (PreOrder.representativeId).
 		prisma.preOrder.groupBy({
-			by: ["supplierId"],
+			by: ["representativeId"],
 			_sum: { totalAmount: true },
 			where: { status: "FINALIZED" },
 		}),
 		prisma.representativeSupplier.findMany({
-			select: {
-				representativeCompanyId: true,
-				supplierCompanyId: true,
-				representativeCompany: { select: { name: true } },
-			},
+			select: { representativeCompanyId: true, supplierCompanyId: true },
 		}),
 		prisma.preOrder.groupBy({
 			by: ["clientId"],
@@ -458,10 +525,11 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 		fetchPartialAccepted({}),
 	]);
 
-	const finalizedBySupplier = mergePartialTotals(
-		"supplierId",
-		finalizedBySupplierBase,
+	const topRepresentativesRaw = mergePartialTotals(
+		"representativeId",
+		finalizedByRepresentativeBase,
 		partialAccepted,
+		LEADERBOARD_SIZE,
 	);
 	const topClientsRaw = mergePartialTotals(
 		"clientId",
@@ -486,43 +554,30 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 			.map((l) => l.representativeCompanyId),
 	).size;
 
-	const valueBySupplier = new Map(
-		finalizedBySupplier.map((r) => [
-			r.supplierId,
-			Number(r._sum.totalAmount) || 0,
+	// Nomes (batch) para os rankings de representantes + clientes.
+	const rankedCompanyIds = [
+		...new Set([
+			...topRepresentativesRaw.map((r) => r.representativeId),
+			...topClientsRaw.map((r) => r.clientId),
 		]),
-	);
-	const repAgg = new Map<string, { name: string; value: number }>();
-	for (const link of repLinks) {
-		const supplierValue = valueBySupplier.get(link.supplierCompanyId) || 0;
-		if (supplierValue === 0) continue;
-		const entry = repAgg.get(link.representativeCompanyId) ?? {
-			name: link.representativeCompany?.name || "Representante",
-			value: 0,
-		};
-		entry.value += supplierValue;
-		repAgg.set(link.representativeCompanyId, entry);
-	}
-	const topRepresentatives = [...repAgg.entries()]
-		.map(([representativeId, v]) => ({
-			representativeId,
-			name: v.name,
-			finalizedValue: v.value,
-		}))
-		.sort((a, b) => b.finalizedValue - a.finalizedValue)
-		.slice(0, LEADERBOARD_SIZE);
-
-	const clientIds = [...new Set(topClientsRaw.map((r) => r.clientId))];
-	const clientCompanies = clientIds.length
+	];
+	const rankedCompanies = rankedCompanyIds.length
 		? await prisma.company.findMany({
-				where: { id: { in: clientIds } },
+				where: { id: { in: rankedCompanyIds } },
 				select: { id: true, name: true },
 			})
 		: [];
-	const clientNameById = new Map(clientCompanies.map((c) => [c.id, c.name]));
+	const companyNameById = new Map(rankedCompanies.map((c) => [c.id, c.name]));
+	const topRepresentatives = topRepresentativesRaw
+		.filter((r) => r._sum.totalAmount > 0)
+		.map((r) => ({
+			representativeId: r.representativeId,
+			name: companyNameById.get(r.representativeId) || "Representante",
+			finalizedValue: r._sum.totalAmount,
+		}));
 	const topClients = topClientsRaw.map((r) => ({
 		companyId: r.clientId,
-		name: clientNameById.get(r.clientId) || "Empresa não encontrada",
+		name: companyNameById.get(r.clientId) || "Empresa não encontrada",
 		spend: Number(r._sum.totalAmount) || 0,
 	}));
 
@@ -551,7 +606,7 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 			requirementUploads,
 			comparisons,
 			preOrdersCreated,
-			preOrdersFinalized: finalized,
+			preOrdersFinalized: finalized + partial,
 		},
 		trend,
 		gmv: {
@@ -607,12 +662,19 @@ async function buildAdminInsights(): Promise<DashboardInsights> {
 
 async function buildRepresentativeInsights(
 	ids: string[],
+	representativeCompanyId?: string,
 ): Promise<DashboardInsights> {
 	if (ids.length === 0) return zeroedInsights();
 
 	const now = new Date();
 	const { windowStart, agingBefore } = trendWindow(now);
-	const supplierWhere: Prisma.PreOrderWhereInput = { supplierId: { in: ids } };
+	// O mesmo recorte da lista de Pedidos (preOrderScopeWhere).
+	const supplierWhere: Prisma.PreOrderWhereInput = {
+		supplierId: { in: ids },
+		...(representativeCompanyId
+			? { representativeId: representativeCompanyId }
+			: {}),
+	};
 	const portfolio = await prisma.supplierClient.findMany({
 		where: { supplierCompanyId: { in: ids } },
 		distinct: ["clientCompanyId"],
@@ -832,7 +894,7 @@ async function buildRepresentativeInsights(
 			requirementUploads: clientLists,
 			comparisons,
 			preOrdersCreated,
-			preOrdersFinalized: finalized,
+			preOrdersFinalized: finalized + partial,
 		},
 		trend: [...trendMap.values()],
 		gmv: {
@@ -906,15 +968,9 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 	const now = new Date();
 	const { windowStart } = trendWindow(now);
 	const clientWhere: Prisma.PreOrderWhereInput = { clientId: cid };
-	const comparisonWhere: Prisma.ComparisonWhereInput = { clientId: cid };
 	// A taxa usa a comparação mais recente de cada lista. Rodadas antigas
 	// da mesma demanda não entram de novo no numerador nem no denominador.
-	const latestComparisons = await prisma.comparison.findMany({
-		where: comparisonWhere,
-		distinct: ["clientUploadId"],
-		orderBy: [{ clientUploadId: "asc" }, { createdAt: "desc" }],
-		select: { id: true, totalProducts: true },
-	});
+	const latestComparisons = await fetchLatestComparisons(cid);
 	const latestComparisonIds = latestComparisons.map((row) => row.id);
 	const latestMatchWhere: Prisma.ComparisonMatchWhereInput = {
 		comparisonId: { in: latestComparisonIds },
@@ -922,14 +978,13 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 
 	const [
 		requirementUploads,
-		comparisons,
 		preOrdersCreated,
 		preOrdersByStatus,
 		gmvTotal,
 		gmvFinalized,
 		gmvOpen,
 		savingsItems,
-		estimatedRows,
+		estimatedSavings,
 		matchesByType,
 		lowConfidenceCount,
 		pendingLinkRequests,
@@ -945,7 +1000,6 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 		prisma.uploadHistory.count({
 			where: { companyId: cid, uploadType: "CLIENT_REQUIREMENTS" },
 		}),
-		prisma.comparison.count({ where: comparisonWhere }),
 		prisma.preOrder.count({ where: clientWhere }),
 		prisma.preOrder.groupBy({
 			by: ["status"],
@@ -968,10 +1022,7 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 			where: confirmedItemsWhere(clientWhere),
 			select: { baselinePrice: true, price: true, quantity: true },
 		}),
-		prisma.comparison.findMany({
-			where: { ...comparisonWhere, previousTotal: { not: null } },
-			select: { previousTotal: true, bestPriceTotal: true },
-		}),
+		sumEstimatedSavings(latestComparisonIds),
 		prisma.comparisonMatch.groupBy({
 			by: ["matchType"],
 			_count: { matchType: true },
@@ -986,8 +1037,14 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 		prisma.supplierLinkRequest.count({
 			where: { clientCompanyId: cid, status: "PENDING" },
 		}),
-		prisma.comparison.count({
-			where: { ...comparisonWhere, preOrders: { none: {} } },
+		// Listas comparadas em que nenhuma rodada virou Pedido. Contar rodadas
+		// marcaria como "sem pedido" cada recálculo de uma lista já pedida.
+		prisma.uploadHistory.count({
+			where: {
+				companyId: cid,
+				uploadType: "CLIENT_REQUIREMENTS",
+				comparisons: { some: {}, every: { preOrders: { none: {} } } },
+			},
 		}),
 		prisma.preOrder.groupBy({
 			by: ["supplierId"],
@@ -1039,11 +1096,6 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 	}
 
 	const finalizedSavings = sumFinalizedSavings(savingsItems);
-	const estimatedSavings = estimatedRows.reduce(
-		(sum, c) =>
-			sum + Math.max(0, (c.previousTotal ?? 0) - (c.bestPriceTotal ?? 0)),
-		0,
-	);
 
 	const totalProducts = latestComparisons.reduce(
 		(sum, row) => sum + row.totalProducts,
@@ -1072,9 +1124,10 @@ async function buildClientInsights(cid: string): Promise<DashboardInsights> {
 	return {
 		funnel: {
 			requirementUploads,
-			comparisons,
+			// Uma comparação por lista: recalcular a mesma lista não infla o funil.
+			comparisons: latestComparisons.length,
 			preOrdersCreated,
-			preOrdersFinalized: finalized,
+			preOrdersFinalized: finalized + partial,
 		},
 		trend: [...trendMap.values()],
 		gmv: {

@@ -26,6 +26,7 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-success: var(--success);
+  --color-success-strong: var(--success-strong);
   --color-warning: var(--warning);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
@@ -77,6 +78,8 @@
 
 	--destructive: #cf2d56;
 	--success: #1f8a65;
+	/* Green for small text on the success tint (winning price): 4.5:1 or more. */
+	--success-strong: #1f6041;
 	--warning: #3b4f86;
 
 	--border: #dce2ec;
@@ -123,6 +126,7 @@
 
 	--destructive: #e84a6f;
 	--success: #3fae86;
+	--success-strong: #8fdcb9;
 	--warning: #c9d4f2;
 
 	--border: #314866;

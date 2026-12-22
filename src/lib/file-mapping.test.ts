@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
 	applyMapping,
 	autoMapHeaders,
+	buildNumberedRows,
 	buildRows,
 	type CanonicalField,
+	decodeCsvText,
+	detectCsvSeparator,
 	detectHeaderRow,
 	type HeaderMapping,
+	isCsvFile,
 	normalizeHeader,
 	readClientRow,
 	SUPPLIER_FIELDS,
@@ -414,5 +418,160 @@ describe("readClientRow — target price", () => {
 			readClientRow({ Nome: "Café", Preço: 25, "Preço Alvo": 18.9 })
 				.targetprice,
 		).toBe(18.9);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildNumberedRows — linha da planilha de cada registro
+// ---------------------------------------------------------------------------
+
+describe("buildNumberedRows", () => {
+	it("keeps the spreadsheet row of each record past title and blank rows", () => {
+		const aoa = [
+			["Lista de compras", "", ""],
+			[],
+			["Nome", "Preço", "Quantidade"],
+			["Arroz", 10, 1],
+			["", "", ""],
+			["", 5, 1],
+		];
+		const { headers, rows, rowNumbers } = buildNumberedRows(aoa);
+		expect(headers).toEqual(["Nome", "Preço", "Quantidade"]);
+		expect(rows).toEqual([
+			{ Nome: "Arroz", Preço: 10, Quantidade: 1 },
+			{ Nome: "", Preço: 5, Quantidade: 1 },
+		]);
+		expect(rowNumbers).toEqual([4, 6]);
+	});
+
+	it("numbers from 2 when the header is the first row", () => {
+		const aoa = [
+			["Nome", "Preço"],
+			["Arroz", 10],
+			["Feijão", 8],
+		];
+		expect(buildNumberedRows(aoa).rowNumbers).toEqual([2, 3]);
+	});
+
+	it("returns empty for an empty sheet", () => {
+		expect(buildNumberedRows([])).toEqual({
+			headers: [],
+			rows: [],
+			rowNumbers: [],
+		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// CSV: detecção e decodificação
+// ---------------------------------------------------------------------------
+
+describe("isCsvFile", () => {
+	it("recognises a CSV by its extension whatever the browser reports", () => {
+		expect(
+			isCsvFile({ name: "lista.csv", type: "application/vnd.ms-excel" }),
+		).toBe(true);
+		expect(isCsvFile({ name: "LISTA.CSV", type: "" })).toBe(true);
+	});
+
+	it("recognises a CSV by its MIME type", () => {
+		expect(isCsvFile({ name: "lista", type: "text/csv" })).toBe(true);
+	});
+
+	it("does not treat Excel workbooks as CSV", () => {
+		expect(
+			isCsvFile({ name: "lista.xls", type: "application/vnd.ms-excel" }),
+		).toBe(false);
+		expect(
+			isCsvFile({
+				name: "lista.xlsx",
+				type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+			}),
+		).toBe(false);
+	});
+});
+
+describe("decodeCsvText", () => {
+	const text = "Nome;Preço;Código\nCafé;12,50;A1";
+
+	it("reads UTF-8", () => {
+		expect(decodeCsvText(new TextEncoder().encode(text))).toBe(text);
+	});
+
+	it("drops the UTF-8 byte order mark", () => {
+		const bytes = new Uint8Array([
+			0xef,
+			0xbb,
+			0xbf,
+			...new TextEncoder().encode(text),
+		]);
+		expect(decodeCsvText(bytes)).toBe(text);
+	});
+
+	it("falls back to Windows-1252 when the bytes are not UTF-8", () => {
+		const bytes = Uint8Array.from(text, (char) => char.charCodeAt(0));
+		expect(decodeCsvText(bytes)).toBe(text);
+	});
+
+	it("reads UTF-16 when the file starts with its byte order mark", () => {
+		const littleEndian = new Uint8Array(2 + text.length * 2);
+		const bigEndian = new Uint8Array(2 + text.length * 2);
+		littleEndian.set([0xff, 0xfe]);
+		bigEndian.set([0xfe, 0xff]);
+		for (let i = 0; i < text.length; i++) {
+			const unit = text.charCodeAt(i);
+			littleEndian.set([unit & 0xff, unit >> 8], 2 + i * 2);
+			bigEndian.set([unit >> 8, unit & 0xff], 2 + i * 2);
+		}
+		expect(decodeCsvText(littleEndian)).toBe(text);
+		expect(decodeCsvText(bigEndian)).toBe(text);
+	});
+
+	it("accepts an ArrayBuffer", () => {
+		const bytes = new TextEncoder().encode(text);
+		expect(decodeCsvText(bytes.buffer)).toBe(text);
+	});
+});
+
+describe("detectCsvSeparator", () => {
+	it.each<[string, string, string | undefined]>([
+		["ponto e vírgula", "Nome;Preço\nArroz;12,50\n", ";"],
+		["vírgula", "Nome,Preço\nArroz,12.50\n", ","],
+		["tabulação", "Nome\tPreço\nArroz\t12,50\n", "\t"],
+		["barra vertical", "Nome|Preço\nArroz|12,50\n", "|"],
+		["uma coluna só", "Nome\nArroz\n", undefined],
+		["texto vazio", "", undefined],
+	])("%s", (_label, text, expected) => {
+		expect(detectCsvSeparator(text)).toBe(expected);
+	});
+
+	it("prefers the semicolon when commas are just as frequent", () => {
+		expect(
+			detectCsvSeparator("Produto;Preço\nArroz, tipo 1;12,50\nFeijão;8,90\n"),
+		).toBe(";");
+	});
+
+	it("is not misled by a title line above the header", () => {
+		expect(
+			detectCsvSeparator(
+				"Lista de compras, março\r\n\r\nNome;Preço\r\nArroz;12,50",
+			),
+		).toBe(";");
+	});
+
+	it("ignores separators inside quoted fields", () => {
+		expect(
+			detectCsvSeparator(
+				'Nome,Preço Alvo\n"Arroz; tipo 1","12,50"\n"Feijão; preto",8\n',
+			),
+		).toBe(",");
+	});
+
+	it("keeps the comma when only some text cells carry a semicolon", () => {
+		expect(
+			detectCsvSeparator(
+				"Nome,Descrição\nArroz,tipo 1; pacote\nFeijão,carioca\n",
+			),
+		).toBe(",");
 	});
 });

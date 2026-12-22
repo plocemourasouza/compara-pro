@@ -23,7 +23,7 @@ export default async function ClientPreOrderDetailPage({
 		<PreOrderDetailView
 			preOrderId={id}
 			backHref="/client/pre-orders"
-			canCancel
+			canCancel={user.area === "CLIENT"}
 		/>
 	);
 }

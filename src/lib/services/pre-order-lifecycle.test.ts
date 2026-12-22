@@ -17,6 +17,9 @@ const {
 	InvalidResponseError,
 } = await import("./pre-order-lifecycle");
 
+// Agência dona do Pedido (PO.representativeId) que representa o fornecedor.
+const OWNER = { representativeId: "rep-1", supplierIds: ["sup-1"] };
+
 const PO = {
 	id: "po-1",
 	clientId: "client-1",
@@ -43,6 +46,24 @@ function updateData() {
 	return (call?.data ?? {}) as Record<string, unknown>;
 }
 
+/** The tagged-template call that writes the not-fulfilled reasons. */
+function reasonsCall() {
+	const call = prismaMock.$executeRaw.mock.calls[0] as unknown as
+		| [readonly string[], ...unknown[]]
+		| undefined;
+	if (!call) throw new Error("no reasons statement was issued");
+	return call;
+}
+
+function reasonsSql(): string {
+	return reasonsCall()[0].join("?").replace(/\s+/g, " ");
+}
+
+function reasonsWrite() {
+	const [, ids, reasons, preOrderId] = reasonsCall();
+	return { ids, reasons, preOrderId };
+}
+
 beforeEach(() => {
 	resetPrismaMock();
 	notifyCompany.mockClear();
@@ -51,7 +72,7 @@ beforeEach(() => {
 describe("respond", () => {
 	it("CONFIRM: FINALIZED, all items ACCEPTED, notifies the buyer with the date", async () => {
 		arrange();
-		const res = await respond("po-1", ["sup-1"], {
+		const res = await respond("po-1", OWNER, {
 			action: "CONFIRM",
 			deliveryForecast: "2026-12-20",
 			note: "ok",
@@ -79,7 +100,7 @@ describe("respond", () => {
 
 	it("PARTIAL: accepted vs NOT_FULFILLED with reason, notifies count", async () => {
 		arrange();
-		const res = await respond("po-1", ["sup-1"], {
+		const res = await respond("po-1", OWNER, {
 			action: "PARTIAL",
 			deliveryForecast: "2026-12-20",
 			acceptedItemIds: ["i1"],
@@ -91,13 +112,20 @@ describe("respond", () => {
 			where: { preOrderId: "po-1", id: { in: ["i1"] }, deletedAt: null },
 			data: { status: "ACCEPTED" },
 		});
-		expect(prismaMock.preOrderItem.update).toHaveBeenCalledWith({
-			where: { id: "i2" },
-			data: { status: "NOT_FULFILLED", notFulfilledReason: "sem estoque" },
-		});
-		expect(prismaMock.preOrderItem.update).toHaveBeenCalledWith({
-			where: { id: "i3" },
+		// Every other item is NOT_FULFILLED in one statement, without a reason...
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledWith({
+			where: { preOrderId: "po-1", id: { notIn: ["i1"] }, deletedAt: null },
 			data: { status: "NOT_FULFILLED", notFulfilledReason: null },
+		});
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledTimes(2);
+		expect(prismaMock.preOrderItem.update).not.toHaveBeenCalled();
+		// ...and the reasons are written by ONE more statement: i2 gets its reason,
+		// i3 (no reason sent) keeps null.
+		expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1);
+		expect(reasonsWrite()).toEqual({
+			ids: ["i2"],
+			reasons: ["sem estoque"],
+			preOrderId: "po-1",
 		});
 		expect(notifyCompany).toHaveBeenCalledWith(
 			"client-1",
@@ -108,11 +136,89 @@ describe("respond", () => {
 		);
 	});
 
+	it("PARTIAL: the number of statements does not grow with the number of items nor of distinct reasons", async () => {
+		const items = Array.from({ length: 300 }, (_, i) => ({ id: `it-${i}` }));
+		arrange({ items });
+		// 200 not-fulfilled items: 50 without a reason and 150 with a reason of
+		// their own (free text per item), padded with spaces.
+		const notFulfilled = items.slice(100).map((item, i) => ({
+			itemId: item.id,
+			reason: i < 50 ? undefined : ` falta ${item.id} `,
+		}));
+		const acceptedItemIds = items.slice(0, 100).map((item) => item.id);
+		await respond("po-1", OWNER, {
+			action: "PARTIAL",
+			deliveryForecast: "2026-12-20",
+			acceptedItemIds,
+			notFulfilled,
+		});
+
+		// Status guard + accepted + not-fulfilled + reasons, inside the same
+		// transaction: 4 statements whatever the item and reason counts.
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrder.updateMany).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledTimes(2);
+		expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrderItem.update).not.toHaveBeenCalled();
+
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledWith({
+			where: {
+				preOrderId: "po-1",
+				id: { notIn: acceptedItemIds },
+				deletedAt: null,
+			},
+			data: { status: "NOT_FULFILLED", notFulfilledReason: null },
+		});
+		const write = reasonsWrite();
+		expect(write.preOrderId).toBe("po-1");
+		expect(write.ids).toEqual(items.slice(150).map((item) => item.id));
+		expect(write.reasons).toEqual(
+			items.slice(150).map((item) => `falta ${item.id}`),
+		);
+	});
+
+	it("PARTIAL: the reasons statement only touches NOT_FULFILLED items of this Pedido", async () => {
+		arrange();
+		await respond("po-1", OWNER, {
+			action: "PARTIAL",
+			deliveryForecast: "2026-12-20",
+			acceptedItemIds: ["i1"],
+			notFulfilled: [{ itemId: "i2", reason: "sem estoque" }],
+		});
+		const sql = reasonsSql();
+		expect(sql).toContain('UPDATE "public"."pre_order_items"');
+		expect(sql).toContain('"notFulfilledReason"');
+		expect(sql).toContain("unnest(");
+		expect(sql).toContain('"preOrderId" =');
+		expect(sql).toContain('"deletedAt" IS NULL');
+		expect(sql).toContain("'NOT_FULFILLED'");
+	});
+
+	it("PARTIAL: a reason sent for an accepted or foreign item is never written", async () => {
+		arrange();
+		await respond("po-1", OWNER, {
+			action: "PARTIAL",
+			deliveryForecast: "2026-12-20",
+			acceptedItemIds: ["i1"],
+			notFulfilled: [
+				{ itemId: "i1", reason: "aceito, não pode ter motivo" },
+				{ itemId: "de-outro-pedido", reason: "x" },
+			],
+		});
+		// accepted + not-fulfilled only: no statement carries a reason.
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledTimes(2);
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledWith({
+			where: { preOrderId: "po-1", id: { notIn: ["i1"] }, deletedAt: null },
+			data: { status: "NOT_FULFILLED", notFulfilledReason: null },
+		});
+		expect(prismaMock.$executeRaw).not.toHaveBeenCalled();
+	});
+
 	it("PARTIAL: rejects invalid acceptance (all items / none / foreign)", async () => {
 		arrange();
 		for (const acceptedItemIds of [["i1", "i2", "i3"], ["zzz"]]) {
 			await expect(
-				respond("po-1", ["sup-1"], {
+				respond("po-1", OWNER, {
 					action: "PARTIAL",
 					deliveryForecast: "2026-12-20",
 					acceptedItemIds,
@@ -124,7 +230,7 @@ describe("respond", () => {
 
 	it("REJECT: REJECTED with reason, items untouched, notifies the reason", async () => {
 		arrange();
-		const res = await respond("po-1", ["sup-1"], {
+		const res = await respond("po-1", OWNER, {
 			action: "REJECT",
 			reason: "fora de linha",
 		});
@@ -144,7 +250,7 @@ describe("respond", () => {
 
 	it("never writes notes", async () => {
 		arrange();
-		await respond("po-1", ["sup-1"], {
+		await respond("po-1", OWNER, {
 			action: "CONFIRM",
 			deliveryForecast: "2026-12-20",
 			note: "x",
@@ -155,23 +261,63 @@ describe("respond", () => {
 	it("Forbidden when the supplier is not represented (nothing written, nobody notified)", async () => {
 		arrange();
 		await expect(
-			respond("po-1", ["other"], { action: "REJECT", reason: "x" }),
+			respond(
+				"po-1",
+				{ representativeId: "rep-1", supplierIds: ["other"] },
+				{ action: "REJECT", reason: "x" },
+			),
 		).rejects.toBeInstanceOf(ForbiddenError);
 		expect(prismaMock.$transaction).not.toHaveBeenCalled();
 		expect(notifyCompany).not.toHaveBeenCalled();
 	});
 
+	it("Forbidden for another agency that represents the same supplier (nothing written, nobody notified)", async () => {
+		arrange();
+		for (const action of ["CONFIRM", "PARTIAL", "REJECT"] as const) {
+			await expect(
+				respond(
+					"po-1",
+					{ representativeId: "rep-2", supplierIds: ["sup-1"] },
+					action === "REJECT"
+						? { action, reason: "x" }
+						: action === "PARTIAL"
+							? {
+									action,
+									deliveryForecast: "2026-12-20",
+									acceptedItemIds: ["i1"],
+								}
+							: { action, deliveryForecast: "2026-12-20" },
+				),
+			).rejects.toBeInstanceOf(ForbiddenError);
+		}
+		expect(prismaMock.$transaction).not.toHaveBeenCalled();
+		expect(prismaMock.preOrder.updateMany).not.toHaveBeenCalled();
+		expect(notifyCompany).not.toHaveBeenCalled();
+	});
+
+	it("Forbidden for a user without an agency", async () => {
+		arrange();
+		await expect(
+			respond(
+				"po-1",
+				{ representativeId: null, supplierIds: ["sup-1"] },
+				{ action: "REJECT", reason: "x" },
+			),
+		).rejects.toBeInstanceOf(ForbiddenError);
+		expect(prismaMock.$transaction).not.toHaveBeenCalled();
+	});
+
 	it("Forbidden when the Pedido does not exist", async () => {
 		prismaMock.preOrder.findUnique.mockResolvedValue(null as never);
 		await expect(
-			respond("nope", ["sup-1"], { action: "REJECT", reason: "x" }),
+			respond("nope", OWNER, { action: "REJECT", reason: "x" }),
 		).rejects.toBeInstanceOf(ForbiddenError);
 	});
 
 	it("TransitionError when already answered", async () => {
 		arrange({ status: "FINALIZED" });
 		await expect(
-			respond("po-1", ["sup-1"], { action: "REJECT", reason: "x" }),
+			respond("po-1", OWNER, { action: "REJECT", reason: "x" }),
 		).rejects.toBeInstanceOf(TransitionError);
 		expect(prismaMock.$transaction).not.toHaveBeenCalled();
 	});
@@ -180,7 +326,7 @@ describe("respond", () => {
 		arrange();
 		prismaMock.preOrder.updateMany.mockResolvedValue({ count: 0 } as never);
 		await expect(
-			respond("po-1", ["sup-1"], {
+			respond("po-1", OWNER, {
 				action: "CONFIRM",
 				deliveryForecast: "2026-12-20",
 			}),
@@ -247,39 +393,53 @@ describe("cancel", () => {
 });
 
 describe("assertRespondable", () => {
+	const row = (id: string, over: Record<string, unknown> = {}) => ({
+		id,
+		supplierId: "sup-1",
+		representativeId: "rep-1",
+		status: "ACTIVE",
+		...over,
+	});
+
 	it("passes when every order is in scope and ACTIVE", async () => {
 		prismaMock.preOrder.findMany.mockResolvedValue([
-			{ id: "a", supplierId: "sup-1", status: "ACTIVE" },
-			{ id: "b", supplierId: "sup-1", status: "ACTIVE" },
+			row("a"),
+			row("b"),
 		] as never);
-		await expect(
-			assertRespondable(["a", "b"], ["sup-1"]),
-		).resolves.toBeUndefined();
+		await expect(assertRespondable(["a", "b"], OWNER)).resolves.toBeUndefined();
 	});
 
 	it("ForbiddenError when an id is missing or out of scope", async () => {
 		prismaMock.preOrder.findMany.mockResolvedValue([
-			{ id: "a", supplierId: "sup-1", status: "ACTIVE" },
-			{ id: "b", supplierId: "sup-9", status: "ACTIVE" },
+			row("a"),
+			row("b", { supplierId: "sup-9" }),
 		] as never);
-		await expect(
-			assertRespondable(["a", "b"], ["sup-1"]),
-		).rejects.toBeInstanceOf(ForbiddenError);
+		await expect(assertRespondable(["a", "b"], OWNER)).rejects.toBeInstanceOf(
+			ForbiddenError,
+		);
+		prismaMock.preOrder.findMany.mockResolvedValue([row("a")] as never);
+		await expect(assertRespondable(["a", "zz"], OWNER)).rejects.toBeInstanceOf(
+			ForbiddenError,
+		);
+	});
+
+	it("ForbiddenError when one order belongs to another agency of the same supplier", async () => {
 		prismaMock.preOrder.findMany.mockResolvedValue([
-			{ id: "a", supplierId: "sup-1", status: "ACTIVE" },
+			row("a"),
+			row("b", { representativeId: "rep-2" }),
 		] as never);
-		await expect(
-			assertRespondable(["a", "zz"], ["sup-1"]),
-		).rejects.toBeInstanceOf(ForbiddenError);
+		await expect(assertRespondable(["a", "b"], OWNER)).rejects.toBeInstanceOf(
+			ForbiddenError,
+		);
 	});
 
 	it("TransitionError when any order is no longer ACTIVE", async () => {
 		prismaMock.preOrder.findMany.mockResolvedValue([
-			{ id: "a", supplierId: "sup-1", status: "ACTIVE" },
-			{ id: "b", supplierId: "sup-1", status: "CANCELLED" },
+			row("a"),
+			row("b", { status: "CANCELLED" }),
 		] as never);
-		await expect(
-			assertRespondable(["a", "b"], ["sup-1"]),
-		).rejects.toBeInstanceOf(TransitionError);
+		await expect(assertRespondable(["a", "b"], OWNER)).rejects.toBeInstanceOf(
+			TransitionError,
+		);
 	});
 });

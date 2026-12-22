@@ -1,7 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { AuthError, requireAuth } from "@/lib/auth-server";
+import { requireAuth } from "@/lib/auth-server";
+import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
 import { PreOrderService } from "@/lib/services/pre-order-service";
-import { createPreOrderBatchSchema } from "@/lib/validations/pre-order";
+import {
+	createPreOrderBatchSchema,
+	NOTES_TOO_LONG,
+} from "@/lib/validations/pre-order";
 
 export async function POST(request: NextRequest) {
 	try {
@@ -13,11 +17,19 @@ export async function POST(request: NextRequest) {
 			);
 		}
 
-		const body = await request.json();
+		const body: unknown = await request.json().catch(() => null);
 		const parsed = createPreOrderBatchSchema.safeParse(body);
 		if (!parsed.success) {
+			// A observação é o único campo digitado pelo comprador: o limite dela
+			// vai na mensagem, o resto continua genérico.
+			const notesTooLong = parsed.error.issues.some(
+				(issue) => issue.message === NOTES_TOO_LONG,
+			);
 			return NextResponse.json(
-				{ error: "Dados inválidos", details: parsed.error.issues },
+				{
+					error: notesTooLong ? NOTES_TOO_LONG : "Dados inválidos",
+					details: parsed.error.issues,
+				},
 				{ status: 400 },
 			);
 		}
@@ -32,19 +44,7 @@ export async function POST(request: NextRequest) {
 			preOrders,
 		});
 	} catch (error) {
-		if (error instanceof AuthError) {
-			return NextResponse.json(
-				{ error: error.message },
-				{ status: error.status },
-			);
-		}
-		console.error("Create pre-orders batch error:", error);
-		if (error instanceof Error) {
-			return NextResponse.json({ error: error.message }, { status: 400 });
-		}
-		return NextResponse.json(
-			{ error: "Erro interno do servidor" },
-			{ status: 500 },
-		);
+		// Erro de negócio mantém a mensagem; o resto vai para o log e vira 500 genérico.
+		return lifecycleErrorResponse(error, "Create pre-orders batch");
 	}
 }

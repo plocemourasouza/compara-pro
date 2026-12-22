@@ -2,11 +2,26 @@
 
 import { waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_NOTES } from "@/lib/validations/pre-order";
 import { fireEvent, render, screen } from "@/test/react";
 
 vi.mock("@/components/compare/parecer-panel", () => ({ default: () => null }));
 vi.mock("@/components/shared/manual-match-dialog", () => ({
-	default: () => null,
+	default: ({
+		open,
+		onMatch,
+	}: {
+		open: boolean;
+		onMatch: (supplierProductId: string) => void;
+	}) =>
+		open ? (
+			<button type="button" onClick={() => onMatch("sp-novo")}>
+				associar no diálogo
+			</button>
+		) : null,
+}));
+vi.mock("@/lib/actions/matching", () => ({
+	createManualMatchAction: vi.fn(async () => ({ success: true })),
 }));
 vi.mock("./import-errors-banner", () => ({
 	ImportErrorsBanner: ({ uploadId }: { uploadId: string }) => (
@@ -77,16 +92,51 @@ const comparison = {
 	],
 };
 
+const zeta = { id: "s5", name: "Zeta" };
+
+// Alfa, Beta, Gama e Zeta vencem 2 linhas cada: Zeta fica fora das 3 colunas
+// (empate em ordem alfabética), mas continua ligado nos filtros.
+const cappedComparison = {
+	...comparison,
+	totalProducts: 8,
+	matchedProducts: 8,
+	unmatchedProducts: 0,
+	matches: [
+		match("a1", "Arroz", [offer("a1a", alfa, 1), offer("a1b", beta, 2)]),
+		match("a2", "Açúcar", [offer("a2a", alfa, 1), offer("a2g", gama, 2)]),
+		match("b1", "Feijão", [offer("b1b", beta, 1), offer("b1a", alfa, 2)]),
+		match("b2", "Farinha", [offer("b2b", beta, 1), offer("b2g", gama, 2)]),
+		match("g1", "Sal", [offer("g1g", gama, 1), offer("g1a", alfa, 2)]),
+		match("g2", "Café", [offer("g2g", gama, 1), offer("g2b", beta, 2)]),
+		match("z1", "Óleo", [offer("z1z", zeta, 5), offer("z1a", alfa, 9)]),
+		match("z2", "Vinagre Exclusivo", [offer("z2z", zeta, 2)]),
+	],
+};
+
 let fetchMock: ReturnType<typeof vi.fn>;
+let uploads: Array<Record<string, unknown>>;
+let comparisonData: typeof comparison;
+
+function upload(id: string, fileName: string) {
+	return {
+		id,
+		fileName,
+		uploadedAt: "2026-12-14T00:00:00Z",
+		totalRows: 3,
+		status: "COMPLETED",
+	};
+}
 
 beforeEach(() => {
 	Element.prototype.scrollIntoView = vi.fn();
+	uploads = [];
+	comparisonData = comparison;
 	fetchMock = vi.fn(async (url: string) => {
 		if (url.startsWith("/api/upload/history"))
-			return Response.json({ uploads: [], pagination: { total: 0 } });
+			return Response.json({ uploads, pagination: { total: uploads.length } });
 		if (url === "/api/comparison/create")
 			return Response.json({ comparisonId: "cmp1" });
-		if (url === "/api/comparison/cmp1") return Response.json(comparison);
+		if (url === "/api/comparison/cmp1") return Response.json(comparisonData);
 		if (url === "/api/pre-order/create-batch")
 			return Response.json({
 				success: true,
@@ -208,10 +258,14 @@ describe("CompareClient: mesa de comparação", () => {
 	it("destaca o vencedor da linha com selo Melhor; demais ficam neutros", async () => {
 		await openDesk();
 		const win = within(cellOf("Arroz", "Alfa")).getByRole("button");
-		expect(win).toHaveClass("bg-success/10", "text-success", "font-bold");
+		expect(win).toHaveClass(
+			"bg-success/10",
+			"text-success-strong",
+			"font-bold",
+		);
 		expect(win).toHaveTextContent("Melhor");
 		const other = within(cellOf("Arroz", "Beta")).getByRole("button");
-		expect(other).not.toHaveClass("text-success");
+		expect(other).not.toHaveClass("text-success-strong");
 		expect(other).not.toHaveTextContent("Melhor");
 		expect(
 			within(cellOf("Feijão", "Beta")).getByRole("button"),
@@ -313,6 +367,13 @@ describe("CompareClient: mesa de comparação", () => {
 		).toBeDisabled();
 	});
 
+	it("a observação não passa do limite que a API aceita", async () => {
+		await openDesk();
+		expect(
+			screen.getByPlaceholderText("Observações (opcional)"),
+		).toHaveAttribute("maxlength", String(MAX_NOTES));
+	});
+
 	it("envia a seleção toda numa ação e mostra 'em análise' por fornecedor", async () => {
 		await openDesk();
 		fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
@@ -362,6 +423,366 @@ describe("CompareClient: mesa de comparação", () => {
 			).toBeEnabled(),
 		);
 		expect(checkbox("Arroz")).toBeChecked();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	});
+
+	describe("mais de 3 fornecedores ligados, vencedor fora das colunas", () => {
+		beforeEach(() => {
+			comparisonData = cappedComparison;
+		});
+
+		function lastCell(name: string) {
+			const cells = rowOf(name).querySelectorAll("td");
+			return cells[cells.length - 1] as HTMLElement;
+		}
+
+		it("mantém 3 colunas e conta a oferta do fornecedor fora delas", async () => {
+			await openDesk();
+			const headers = screen
+				.getAllByRole("columnheader")
+				.map((h) => h.textContent ?? "");
+			expect(headers.some((h) => h.startsWith("Zeta"))).toBe(false);
+			expect(headers[headers.length - 1]).toBe("Melhor oferta");
+			expect(
+				screen.getByText(/Mostrando 3 de 4 fornecedores/),
+			).toBeInTheDocument();
+			expect(
+				screen.getByText(/8 com oferta · 0 sem oferta/),
+			).toBeInTheDocument();
+		});
+
+		it("produto só do fornecedor fora das colunas não vira Sem oferta", async () => {
+			await openDesk();
+			expect(checkbox("Vinagre Exclusivo")).toBeEnabled();
+			const row = rowOf("Vinagre Exclusivo");
+			expect(within(row).queryByText(/Sem oferta/)).not.toBeInTheDocument();
+			expect(
+				within(row).queryByRole("button", { name: /Buscar manualmente/ }),
+			).not.toBeInTheDocument();
+			expect(lastCell("Vinagre Exclusivo")).toHaveTextContent("Zeta");
+			expect(lastCell("Vinagre Exclusivo")).toHaveTextContent("R$ 2,00");
+		});
+
+		it("não dá o selo Melhor a um preço exibido que não é o menor", async () => {
+			await openDesk();
+			const shown = within(cellOf("Óleo", "Alfa")).getByRole("button");
+			expect(shown).toHaveTextContent("R$ 9,00");
+			expect(shown).not.toHaveTextContent("Melhor");
+			const best = within(lastCell("Óleo")).getByRole("button", {
+				name: /menor preço de Zeta/,
+			});
+			expect(best).toHaveTextContent("R$ 5,00");
+			expect(lastCell("Óleo")).toHaveTextContent("Zeta");
+			// Vencedor com coluna própria: só o nome na coluna Melhor oferta.
+			expect(lastCell("Arroz")).toHaveTextContent("Alfa");
+			expect(
+				within(lastCell("Arroz")).queryByRole("button"),
+			).not.toBeInTheDocument();
+		});
+
+		it("Marcar todos escolhe o menor preço e o pedido leva o que está marcado", async () => {
+			await openDesk();
+			fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+			expect(screen.getByText(/8 marcado\(s\)/)).toBeInTheDocument();
+			expect(within(lastCell("Óleo")).getByRole("button")).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
+			expect(
+				within(cellOf("Óleo", "Alfa")).getByRole("button"),
+			).toHaveAttribute("aria-pressed", "false");
+			expect(
+				screen.queryByText(/acima do melhor preço/),
+			).not.toBeInTheDocument();
+			fireEvent.click(
+				screen.getByRole("button", { name: "Solicitar pedido (8 itens)" }),
+			);
+			await screen.findByRole("status");
+			const call = fetchMock.mock.calls.find(
+				(c) => c[0] === "/api/pre-order/create-batch",
+			);
+			const body = JSON.parse(
+				String(((call ?? [])[1] as RequestInit | undefined)?.body),
+			);
+			expect(body.groups).toContainEqual({
+				supplierId: "s5",
+				selectedMatches: ["z1", "z2"],
+				quantities: { z1: 3, z2: 3 },
+			});
+			expect(body.groups).toContainEqual({
+				supplierId: "s1",
+				selectedMatches: ["a1", "a2"],
+				quantities: { a1: 3, a2: 3 },
+			});
+		});
+
+		it("marcar a linha escolhe o vencedor fora das colunas; ainda dá para trocar", async () => {
+			await openDesk();
+			fireEvent.click(checkbox("Óleo"));
+			expect(within(lastCell("Óleo")).getByRole("button")).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
+			fireEvent.click(within(cellOf("Óleo", "Alfa")).getByRole("button"));
+			expect(within(lastCell("Óleo")).getByRole("button")).toHaveAttribute(
+				"aria-pressed",
+				"false",
+			);
+			expect(
+				within(rowOf("Óleo")).getByText(/\+R\$\s*4,00 acima do melhor preço/),
+			).toBeInTheDocument();
+		});
+
+		it("desligar o fornecedor no filtro tira a oferta dele da linha", async () => {
+			await openDesk();
+			fireEvent.click(chip("Zeta"));
+			await waitFor(() =>
+				expect(
+					screen.getByText(/7 com oferta · 1 sem oferta/),
+				).toBeInTheDocument(),
+			);
+			expect(checkbox("Vinagre Exclusivo")).toBeDisabled();
+			const row = rowOf("Vinagre Exclusivo");
+			expect(
+				within(row).getByText("Sem oferta dos fornecedores selecionados"),
+			).toBeInTheDocument();
+			expect(
+				within(row).queryByRole("button", { name: /Buscar manualmente/ }),
+			).not.toBeInTheDocument();
+			expect(
+				within(cellOf("Óleo", "Alfa")).getByRole("button"),
+			).toHaveTextContent("Melhor");
+		});
+	});
+
+	describe("dois fornecedores: ocultar e voltar o mais barato", () => {
+		// Só dois fornecedores, e Alfa vence as duas linhas: sem um terceiro para
+		// tomar o lugar, nada devolve a linha a Alfa por acaso.
+		beforeEach(() => {
+			comparisonData = {
+				...comparison,
+				totalProducts: 2,
+				matchedProducts: 2,
+				unmatchedProducts: 0,
+				matches: [
+					match("m1", "Arroz", [offer("o1", alfa, 10), offer("o2", beta, 15)]),
+					match("m2", "Feijão", [offer("o3", alfa, 20), offer("o4", beta, 29)]),
+				],
+			};
+		});
+
+		async function hideAndShowAlfa() {
+			fireEvent.click(chip("Alfa"));
+			await waitFor(() =>
+				expect(
+					screen
+						.getAllByRole("columnheader")
+						.some((h) => h.textContent?.startsWith("Alfa")),
+				).toBe(false),
+			);
+			fireEvent.click(
+				screen.getByRole("button", { name: "Alfa", pressed: false }),
+			);
+			await waitFor(() =>
+				expect(
+					within(cellOf("Arroz", "Alfa")).getByRole("button"),
+				).toHaveTextContent("Melhor"),
+			);
+		}
+
+		function pressed(product: string, supplier: string) {
+			return within(cellOf(product, supplier))
+				.getByRole("button")
+				.getAttribute("aria-pressed");
+		}
+
+		it("ocultar e voltar um fornecedor não prende as linhas no mais caro", async () => {
+			await openDesk();
+			await hideAndShowAlfa();
+			expect(
+				screen.queryByText(/acima do melhor preço/),
+			).not.toBeInTheDocument();
+			fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+			expect(
+				within(cellOf("Arroz", "Alfa")).getByRole("button"),
+			).toHaveAttribute("aria-pressed", "true");
+			expect(
+				screen.queryByText(/acima do melhor preço/),
+			).not.toBeInTheDocument();
+		});
+
+		it("linhas já marcadas no vencedor voltam para ele quando reaparece", async () => {
+			await openDesk();
+			fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+			await hideAndShowAlfa();
+			expect(checkbox("Arroz")).toBeChecked();
+			expect(checkbox("Feijão")).toBeChecked();
+			expect(pressed("Arroz", "Alfa")).toBe("true");
+			expect(pressed("Feijão", "Alfa")).toBe("true");
+			expect(
+				screen.queryByText(/acima do melhor preço/),
+			).not.toBeInTheDocument();
+		});
+
+		it("Desmarcar todos e Marcar todos voltam ao menor preço depois do filtro", async () => {
+			await openDesk();
+			fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+			fireEvent.click(chip("Alfa"));
+			await waitFor(() => expect(pressed("Arroz", "Beta")).toBe("true"));
+			fireEvent.click(screen.getByRole("button", { name: "Desmarcar todos" }));
+			fireEvent.click(
+				screen.getByRole("button", { name: "Alfa", pressed: false }),
+			);
+			await waitFor(() =>
+				expect(
+					within(cellOf("Arroz", "Alfa")).getByRole("button"),
+				).toHaveTextContent("Melhor"),
+			);
+			fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+			expect(pressed("Arroz", "Alfa")).toBe("true");
+			expect(pressed("Feijão", "Alfa")).toBe("true");
+			expect(
+				screen.queryByText(/acima do melhor preço/),
+			).not.toBeInTheDocument();
+		});
+
+		it("o fornecedor que o comprador clicou continua escolhido ao mexer em outro filtro", async () => {
+			await openDesk();
+			fireEvent.click(within(cellOf("Arroz", "Beta")).getByRole("button"));
+			await hideAndShowAlfa();
+			expect(pressed("Arroz", "Beta")).toBe("true");
+			expect(
+				within(rowOf("Arroz")).getByText(/\+R\$\s*5,00 acima do melhor preço/),
+			).toBeInTheDocument();
+		});
+	});
+
+	it("empate de preço: o verde fica na coluna exibida, não no fornecedor sem coluna", async () => {
+		// Alfa, Beta e Gama vencem 2 linhas cada e ficam com as 3 colunas; Delta
+		// está ligado, sem coluna, e empata com Gama em "Empate".
+		comparisonData = {
+			...cappedComparison,
+			totalProducts: 7,
+			matchedProducts: 7,
+			matches: [
+				...cappedComparison.matches.filter((m) => !m.id.startsWith("z")),
+				match("e1", "Empate", [offer("e1g", gama, 3), offer("e1d", delta, 3)]),
+			],
+		};
+		await openDesk();
+		const headers = screen
+			.getAllByRole("columnheader")
+			.map((h) => h.textContent ?? "");
+		expect(headers.some((h) => h.startsWith("Gama"))).toBe(true);
+		expect(headers.some((h) => h.startsWith("Delta"))).toBe(false);
+		const tied = within(cellOf("Empate", "Gama")).getByRole("button");
+		expect(tied).toHaveTextContent("R$ 3,00");
+		expect(tied).toHaveTextContent("Melhor");
+		expect(tied).toHaveClass("text-success-strong");
+		const cells = rowOf("Empate").querySelectorAll("td");
+		const last = cells[cells.length - 1] as HTMLElement;
+		expect(last).toHaveTextContent("Gama");
+		expect(within(last).queryByRole("button")).not.toBeInTheDocument();
+		fireEvent.click(checkbox("Empate"));
+		expect(tied).toHaveAttribute("aria-pressed", "true");
+		fireEvent.click(checkbox("Empate"));
+		fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+		expect(
+			within(cellOf("Empate", "Gama")).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("Valor Total soma menor preço × quantidade", async () => {
+		await openDesk();
+		// Arroz 10 × 3 + Feijão 7 × 3
+		const card = screen.getByText("Valor Total").parentElement;
+		expect(card).toHaveTextContent("R$ 51,00");
+		fireEvent.change(
+			screen.getByRole("spinbutton", { name: "Quantidade de Arroz" }),
+			{ target: { value: "5" } },
+		);
+		expect(card).toHaveTextContent("R$ 71,00");
+	});
+
+	it("informa quantos pedidos serão criados e quem responde", async () => {
+		await openDesk();
+		fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+		expect(
+			screen.getByText(/Serão criados 2 pedido\(s\), um por fornecedor/),
+		).toBeInTheDocument();
+		expect(screen.getByText(/resposta do representante/)).toBeInTheDocument();
+		expect(
+			screen.queryByText(/Os fornecedores\s+respondem/),
+		).not.toBeInTheDocument();
+	});
+
+	it("associação manual mantém marcações, fornecedor escolhido e quantidades", async () => {
+		await openDesk();
+		fireEvent.click(checkbox("Feijão"));
+		fireEvent.click(within(cellOf("Arroz", "Beta")).getByRole("button"));
+		fireEvent.change(
+			screen.getByRole("spinbutton", { name: "Quantidade de Arroz" }),
+			{ target: { value: "7" } },
+		);
+		comparisonData = {
+			...comparison,
+			matchedProducts: 3,
+			unmatchedProducts: 0,
+			matches: comparison.matches.map((m) =>
+				m.id === "m0"
+					? match("m0", "Produto Sem Oferta", [offer("o9", gama, 4)])
+					: m,
+			),
+		};
+		fireEvent.click(
+			within(rowOf("Produto Sem Oferta")).getByRole("button", {
+				name: /Buscar manualmente/,
+			}),
+		);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "associar no diálogo" }),
+		);
+		await waitFor(() =>
+			expect(
+				screen.getByText(/3 com oferta · 0 sem oferta/),
+			).toBeInTheDocument(),
+		);
+		expect(checkbox("Arroz")).toBeChecked();
+		expect(checkbox("Feijão")).toBeChecked();
+		expect(within(cellOf("Arroz", "Beta")).getByRole("button")).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		expect(
+			screen.getByRole("spinbutton", { name: "Quantidade de Arroz" }),
+		).toHaveValue(7);
+		// A linha recém-associada entra desmarcada, pronta para marcar.
+		expect(checkbox("Produto Sem Oferta")).toBeEnabled();
+		expect(checkbox("Produto Sem Oferta")).not.toBeChecked();
+		expect(
+			screen.getByRole("button", { name: "Solicitar pedido (2 itens)" }),
+		).toBeEnabled();
+	});
+
+	it("comparar outra lista limpa o aviso de pedidos enviados e troca o banner", async () => {
+		uploads = [upload("up1", "lista-a.csv"), upload("up2", "lista-b.csv")];
+		await openDesk();
+		fireEvent.click(screen.getByRole("button", { name: "Marcar todos" }));
+		fireEvent.click(
+			screen.getByRole("button", { name: "Solicitar pedido (2 itens)" }),
+		);
+		await screen.findByRole("status");
+		const [lists] = screen.getAllByRole("combobox");
+		if (!lists) throw new Error("seletor de lista ausente");
+		fireEvent.keyDown(lists, { key: "Enter" });
+		fireEvent.click(
+			await screen.findByRole("option", { name: /lista-b\.csv/ }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Comparar Preços" }));
+		await waitFor(() =>
+			expect(screen.getByTestId("banner")).toHaveTextContent("up2"),
+		);
+		await screen.findByRole("table");
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
 });

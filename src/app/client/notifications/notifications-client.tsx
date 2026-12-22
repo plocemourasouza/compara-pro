@@ -73,16 +73,36 @@ export default function NotificationsClient() {
 			prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
 		);
 		setUnread((u) => Math.max(0, u - 1));
-		await fetch(`/api/notifications/${id}/read`, { method: "PUT" });
+		try {
+			const res = await fetch(`/api/notifications/${id}/read`, {
+				method: "PUT",
+			});
+			if (!res.ok) throw new Error("falha");
+		} catch {
+			setItems((prev) =>
+				prev.map((n) => (n.id === id ? { ...n, read: false } : n)),
+			);
+			setUnread((u) => u + 1);
+			toast.error("Não foi possível marcar como lida.");
+		}
 	};
 
 	const markAll = async () => {
+		const previousItems = items;
+		const previousUnread = unread;
 		setItems((prev) => prev.map((n) => ({ ...n, read: true })));
 		setUnread(0);
-		const res = await fetch("/api/notifications/mark-all-read", {
-			method: "PUT",
-		});
-		if (res.ok) toast.success("Todas marcadas como lidas.");
+		try {
+			const res = await fetch("/api/notifications/mark-all-read", {
+				method: "PUT",
+			});
+			if (!res.ok) throw new Error("falha");
+			toast.success("Todas marcadas como lidas.");
+		} catch {
+			setItems(previousItems);
+			setUnread(previousUnread);
+			toast.error("Não foi possível marcar todas como lidas.");
+		}
 	};
 
 	return (

@@ -21,6 +21,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { filesFromDropEvent } from "@/lib/files-from-drop";
+import { templateCsv } from "./template-csv";
 
 type User = {
 	id: string;
@@ -53,6 +54,9 @@ export default function UploadClient({ user }: UploadClientProps) {
 	const [fileName, setFileName] = useState<string | null>(null);
 	const [uploadResult, setUploadResult] = useState<UploadResult | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [failedRows, setFailedRows] = useState<
+		Array<{ row: number; message: string }>
+	>([]);
 	const router = useRouter();
 	const settledRef = useRef(false);
 	const stallRef = useRef<{ rows: number; at: number } | null>(null);
@@ -133,6 +137,7 @@ export default function UploadClient({ user }: UploadClientProps) {
 		stallRef.current = null;
 		setFileName(file.name);
 		setError(null);
+		setFailedRows([]);
 		setUploadResult(null);
 		setHolding(false);
 		setWatching(true);
@@ -152,6 +157,13 @@ export default function UploadClient({ user }: UploadClientProps) {
 			} | null;
 
 			if (response.ok && result?.data) {
+				// Nenhuma linha gravada: a importação falhou, mesmo com resposta 200.
+				if (result.data.processedRows === 0) {
+					setError("Não foi possível processar a lista.");
+					setFailedRows(result.data.errors ?? []);
+					setWatching(false);
+					return;
+				}
 				if (user.area === "CLIENT") {
 					router.replace(`/client/compare?uploadId=${result.data.uploadId}`);
 				}
@@ -215,42 +227,9 @@ export default function UploadClient({ user }: UploadClientProps) {
 	};
 
 	const downloadTemplate = () => {
-		// Create sample data based on user role
-		const sampleData =
-			user.area === "REPRESENTATIVE"
-				? [
-						{
-							SKU: "PROD001",
-							Código: "ABC123",
-							Nome: "Produto Exemplo",
-							Preço: "10.50",
-							Descrição: "Descrição do produto",
-							Categoria: "Categoria A",
-							Unidade: "UN",
-						},
-					]
-				: [
-						{
-							SKU: "PROD001",
-							Código: "ABC123",
-							Nome: "Produto Necessário",
-							Descrição: "Descrição da necessidade",
-							Categoria: "Categoria A",
-							Unidade: "UN",
-							"Preço Alvo": "10.00",
-							Quantidade: "100",
-						},
-					];
-
-		// Convert to CSV
-		const headers = Object.keys(sampleData[0] ?? {});
-		const csvContent = [
-			headers.join(","),
-			...sampleData.map((row) => Object.values(row).join(",")),
-		].join("\\n");
-
-		// Download
-		const blob = new Blob([csvContent], { type: "text/csv" });
+		const blob = new Blob([templateCsv(uploadType)], {
+			type: "text/csv;charset=utf-8",
+		});
 		const url = window.URL.createObjectURL(blob);
 		const a = document.createElement("a");
 		a.href = url;
@@ -347,7 +326,17 @@ export default function UploadClient({ user }: UploadClientProps) {
 			{error && !watching && (
 				<Alert variant="destructive">
 					<XCircle className="h-4 w-4" />
-					<AlertDescription>{error}</AlertDescription>
+					<AlertDescription>
+						{error}
+						{failedRows.slice(0, 10).map((failed) => (
+							<p key={`${failed.row}-${failed.message}`}>
+								Linha {failed.row}: {failed.message}
+							</p>
+						))}
+						{failedRows.length > 10 && (
+							<p>... e mais {failedRows.length - 10} erros</p>
+						)}
+					</AlertDescription>
 				</Alert>
 			)}
 

@@ -7,6 +7,7 @@ vi.mock("@/lib/email/mailer", () => ({
 }));
 
 const { PreOrderService } = await import("./pre-order-service");
+const { PreOrderCreateError } = await import("./pre-order-rules");
 const { sendNotificationEmail } = await import("@/lib/email/mailer");
 
 const CLIENT = "client-1";
@@ -41,6 +42,10 @@ function setupTwoSuppliers() {
 	prismaMock.supplierClient.findUnique
 		.mockResolvedValueOnce({ representativeCompanyId: "agency-1" } as never)
 		.mockResolvedValueOnce({ representativeCompanyId: "agency-2" } as never);
+	// As agências donas das carteiras seguem representando os fornecedores.
+	prismaMock.representativeSupplier.findUnique.mockResolvedValue({
+		id: "link",
+	} as never);
 	prismaMock.preOrder.create
 		.mockResolvedValueOnce({
 			id: "po-A",
@@ -149,6 +154,96 @@ describe("PreOrderService.createPreOrdersBatch", () => {
 		expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
 	});
 
+	it("agência da carteira que deixou de representar o fornecedor: não cria Pedido que ninguém poderia responder", async () => {
+		setupTwoSuppliers();
+		// sup-A segue representado pela agency-1; a agency-2 (dona da carteira
+		// de sup-B) não representa mais o sup-B.
+		prismaMock.representativeSupplier.findUnique.mockReset();
+		prismaMock.representativeSupplier.findUnique
+			.mockResolvedValueOnce({ id: "link-A" } as never)
+			.mockResolvedValueOnce(null);
+
+		const failed = PreOrderService.createPreOrdersBatch(batch as never, CLIENT);
+
+		await expect(failed).rejects.toBeInstanceOf(PreOrderCreateError);
+		await expect(failed).rejects.toThrow(
+			"Fornecedor sem representante ativo para este cliente — o pedido não pode ser enviado",
+		);
+		// O vínculo conferido é o da agência dona da carteira com o fornecedor.
+		expect(
+			prismaMock.representativeSupplier.findUnique.mock.calls.map(
+				(c) => c[0]?.where,
+			),
+		).toEqual([
+			{
+				representativeCompanyId_supplierCompanyId: {
+					representativeCompanyId: "agency-1",
+					supplierCompanyId: "sup-A",
+				},
+			},
+			{
+				representativeCompanyId_supplierCompanyId: {
+					representativeCompanyId: "agency-2",
+					supplierCompanyId: "sup-B",
+				},
+			},
+		]);
+		// O Pedido do sup-B não é criado e, como o lote é uma transação só que
+		// falhou, ninguém é notificado.
+		expect(prismaMock.preOrder.create).toHaveBeenCalledTimes(1);
+		expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
+	});
+
+	it("falhas de negócio são PreOrderCreateError (mensagem própria para o comprador)", async () => {
+		// Comparação de outro cliente.
+		prismaMock.comparison.findUnique.mockResolvedValue({
+			clientId: "other",
+		} as never);
+		await expect(
+			PreOrderService.createPreOrdersBatch(batch as never, CLIENT),
+		).rejects.toBeInstanceOf(PreOrderCreateError);
+
+		// Fornecedor sem carteira.
+		prismaMock.comparison.findUnique.mockResolvedValue({
+			clientId: CLIENT,
+		} as never);
+		prismaMock.$transaction.mockImplementation((async (
+			cb: (tx: typeof prismaMock) => Promise<unknown>,
+		) => cb(prismaMock)) as never);
+		prismaMock.comparisonMatch.findMany.mockResolvedValue([
+			matchFor("m1", "sup-A", 10),
+		] as never);
+		prismaMock.supplierClient.findUnique.mockResolvedValue(null);
+		const oneGroup = {
+			comparisonId: "cmp-1",
+			groups: [{ supplierId: "sup-A", selectedMatches: ["m1"] }],
+		};
+		await expect(
+			PreOrderService.createPreOrdersBatch(oneGroup as never, CLIENT),
+		).rejects.toBeInstanceOf(PreOrderCreateError);
+
+		// Nenhum produto válido.
+		prismaMock.comparisonMatch.findMany.mockResolvedValue([] as never);
+		const noValid = PreOrderService.createPreOrdersBatch(
+			oneGroup as never,
+			CLIENT,
+		);
+		await expect(noValid).rejects.toBeInstanceOf(PreOrderCreateError);
+		await expect(noValid).rejects.toThrow("Nenhum produto válido");
+	});
+
+	it("falha inesperada do banco NÃO vira PreOrderCreateError", async () => {
+		prismaMock.comparison.findUnique.mockResolvedValue({
+			clientId: CLIENT,
+		} as never);
+		prismaMock.$transaction.mockRejectedValue(
+			new Error("Invalid `prisma.preOrder.create()` invocation"),
+		);
+		const failed = PreOrderService.createPreOrdersBatch(batch as never, CLIENT);
+		await expect(failed).rejects.toThrow(/prisma\.preOrder/);
+		await expect(failed).rejects.not.toBeInstanceOf(PreOrderCreateError);
+	});
+
 	it("rejeita comparação de outro cliente", async () => {
 		prismaMock.comparison.findUnique.mockResolvedValue({
 			clientId: "other",
@@ -158,6 +253,30 @@ describe("PreOrderService.createPreOrdersBatch", () => {
 			PreOrderService.createPreOrdersBatch(batch as never, CLIENT),
 		).rejects.toThrow(/não autorizada/);
 		expect(prismaMock.$transaction).not.toHaveBeenCalled();
+	});
+});
+
+describe("PreOrderService.listPreOrders", () => {
+	beforeEach(() => {
+		resetPrismaMock();
+		prismaMock.preOrder.findMany.mockResolvedValue([] as never);
+		prismaMock.preOrder.count.mockResolvedValue(0 as never);
+	});
+
+	it("REPRESENTATIVE: filtra pela agência dona do Pedido e pelos fornecedores representados", async () => {
+		await PreOrderService.listPreOrders(
+			{ representativeId: "agency-2", supplierIds: ["sup-A"] },
+			"REPRESENTATIVE",
+		);
+
+		const where = {
+			representativeId: "agency-2",
+			supplierId: { in: ["sup-A"] },
+		};
+		expect(prismaMock.preOrder.findMany.mock.calls[0]?.[0]?.where).toEqual(
+			where,
+		);
+		expect(prismaMock.preOrder.count).toHaveBeenCalledWith({ where });
 	});
 });
 
@@ -177,6 +296,14 @@ describe("PreOrderService.notifyCompany", () => {
 			expect(sendNotificationEmail).toHaveBeenCalledTimes(1);
 		},
 	);
+
+	it("não notifica usuários removidos (soft delete) da empresa", async () => {
+		await PreOrderService.notifyCompany("c1", "PRE_ORDER_CREATED", "t", "m");
+		expect(prismaMock.user.findMany.mock.calls[0]?.[0]?.where).toEqual({
+			companyId: "c1",
+			deletedAt: null,
+		});
+	});
 
 	it("não propaga falha de notificação", async () => {
 		prismaMock.user.findMany.mockRejectedValue(new Error("db down"));

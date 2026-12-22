@@ -99,11 +99,21 @@ export class LRUCache<T> {
 
 		const size = this.calculateSize(value);
 		const expiresAt = Date.now() + (ttl || this.options.ttl);
+		const maxBytes = this.options.maxSize * 1024 * 1024;
+
+		// A value larger than the whole budget can never fit: evicting would
+		// empty the cache and still not make room. Skip caching it (and drop any
+		// previous value under the key, so a stale entry is not served).
+		if (size > maxBytes) {
+			this.delete(key);
+			return;
+		}
 
 		// Check size limits
 		while (
-			this.stats.size + size > this.options.maxSize * 1024 * 1024 ||
-			this.cache.size >= this.options.maxItems
+			this.cache.size > 0 &&
+			(this.stats.size + size > maxBytes ||
+				this.cache.size >= this.options.maxItems)
 		) {
 			this.evictLRU();
 		}

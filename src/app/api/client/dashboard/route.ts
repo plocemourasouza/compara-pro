@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { summarizeClientComparisons } from "@/lib/services/dashboard-insights";
 
 export async function GET() {
 	try {
@@ -25,8 +26,7 @@ export async function GET() {
 
 		const [
 			demands,
-			comparisons,
-			savingsRows,
+			comparisonSummary,
 			preOrdersByStatus,
 			approvedSum,
 			partialAcceptedSum,
@@ -38,11 +38,9 @@ export async function GET() {
 			prisma.uploadHistory.count({
 				where: { companyId, uploadType: "CLIENT_REQUIREMENTS" },
 			}),
-			prisma.comparison.count({ where: { clientId: companyId } }),
-			prisma.comparison.findMany({
-				where: { clientId: companyId, previousTotal: { not: null } },
-				select: { previousTotal: true, bestPriceTotal: true },
-			}),
+			// Fonte única: mesma base por lista do funil e de
+			// `savings.estimatedSavings` nos insights.
+			summarizeClientComparisons(companyId),
 			prisma.preOrder.groupBy({
 				by: ["status"],
 				where: { clientId: companyId },
@@ -114,11 +112,6 @@ export async function GET() {
 
 		const count = (s: string) =>
 			preOrdersByStatus.find((p) => p.status === s)?._count.status ?? 0;
-		const estimatedSavings = savingsRows.reduce(
-			(sum, c) =>
-				sum + Math.max(0, (c.previousTotal ?? 0) - (c.bestPriceTotal ?? 0)),
-			0,
-		);
 
 		const supplierNames = latestComparison
 			? [
@@ -166,7 +159,7 @@ export async function GET() {
 			success: true,
 			metrics: {
 				demands,
-				comparisons,
+				comparisons: comparisonSummary.comparisons,
 				preOrders: {
 					pending: count("ACTIVE"),
 					approved: count("FINALIZED") + count("PARTIAL"),
@@ -175,7 +168,7 @@ export async function GET() {
 						(Number(approvedSum._sum?.totalAmount) || 0) +
 						(Number(partialAcceptedSum._sum?.totalPrice) || 0),
 				},
-				estimatedSavings,
+				estimatedSavings: comparisonSummary.estimatedSavings,
 				suppliers: suppliersCount,
 				recentPreOrders: recent.map((p) => ({
 					id: p.id,

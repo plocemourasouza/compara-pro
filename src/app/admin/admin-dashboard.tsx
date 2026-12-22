@@ -366,7 +366,7 @@ export default function AdminDashboard({ user: _user }: AdminDashboardProps) {
 							}
 						/>
 						<StatCard
-							title="Pedidos finalizados"
+							title="Pedidos confirmados"
 							icon={CheckCircle}
 							iconClassName="text-success"
 							value={metrics?.preOrders.approved ?? 0}
@@ -377,7 +377,7 @@ export default function AdminDashboard({ user: _user }: AdminDashboardProps) {
 							}
 						/>
 						<StatCard
-							title="Taxa de aprovação"
+							title="Taxa de confirmação"
 							icon={Percent}
 							iconClassName="text-primary"
 							value={formatPct(insights.gmv.approvalRatePct)}
@@ -389,7 +389,7 @@ export default function AdminDashboard({ user: _user }: AdminDashboardProps) {
 							value={formatCurrency(insights.savings.finalizedSavings)}
 							hint={
 								<span>
-									{insights.savings.itemsWithBaseline} itens finalizados
+									{insights.savings.itemsWithBaseline} itens confirmados
 								</span>
 							}
 						/>
@@ -407,25 +407,25 @@ export default function AdminDashboard({ user: _user }: AdminDashboardProps) {
 					<div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 						<LeaderboardCard
 							title="Top representantes"
-							description="Por valor de pedidos finalizados"
+							description="Por valor de pedidos confirmados"
 							items={insights.leaderboards.topRepresentatives.map((r) => ({
 								id: r.representativeId,
 								name: r.name,
 								value: r.finalizedValue,
 							}))}
 							valueFormatter={formatCurrency}
-							emptyLabel="Nenhum pedido finalizado."
+							emptyLabel="Nenhum pedido confirmado."
 						/>
 						<LeaderboardCard
 							title="Top clientes"
-							description="Por gasto finalizado"
+							description="Por gasto confirmado"
 							items={insights.leaderboards.topClients.map((c) => ({
 								id: c.companyId,
 								name: c.name,
 								value: c.spend,
 							}))}
 							valueFormatter={formatCurrency}
-							emptyLabel="Nenhum pedido finalizado."
+							emptyLabel="Nenhum pedido confirmado."
 						/>
 					</div>
 				</>

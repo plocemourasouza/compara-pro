@@ -363,24 +363,124 @@ function uniqueHeaders(headers: string[]): string[] {
 /**
  * Converts an array-of-arrays sheet (XLSX `sheet_to_json(ws, { header: 1 })`)
  * into object rows, auto-detecting the header row and dropping blank rows.
+ * `rowNumbers[i]` is the 1-based spreadsheet row `rows[i]` came from, so an
+ * error can point at the line the user sees despite title and blank rows.
+ */
+export function buildNumberedRows(aoa: unknown[][]): {
+	headers: string[];
+	rows: Record<string, unknown>[];
+	rowNumbers: number[];
+} {
+	if (aoa.length === 0) return { headers: [], rows: [], rowNumbers: [] };
+	const { headerIndex, headers } = detectHeaderRow(aoa);
+	const rows: Record<string, unknown>[] = [];
+	const rowNumbers: number[] = [];
+	for (let index = headerIndex + 1; index < aoa.length; index++) {
+		const r = aoa[index];
+		if (!Array.isArray(r) || !r.some((c) => String(c ?? "").trim() !== "")) {
+			continue;
+		}
+		const obj: Record<string, unknown> = {};
+		headers.forEach((h, i) => {
+			obj[h] = r[i] ?? "";
+		});
+		rows.push(obj);
+		rowNumbers.push(index + 1);
+	}
+	return { headers, rows, rowNumbers };
+}
+
+/**
+ * Converts an array-of-arrays sheet (XLSX `sheet_to_json(ws, { header: 1 })`)
+ * into object rows, auto-detecting the header row and dropping blank rows.
  */
 export function buildRows(aoa: unknown[][]): {
 	headers: string[];
 	rows: Record<string, unknown>[];
 } {
-	if (aoa.length === 0) return { headers: [], rows: [] };
-	const { headerIndex, headers } = detectHeaderRow(aoa);
-	const rows = aoa
-		.slice(headerIndex + 1)
-		.filter(
-			(r) => Array.isArray(r) && r.some((c) => String(c ?? "").trim() !== ""),
-		)
-		.map((r) => {
-			const obj: Record<string, unknown> = {};
-			headers.forEach((h, i) => {
-				obj[h] = (r as unknown[])[i] ?? "";
-			});
-			return obj;
-		});
+	const { headers, rows } = buildNumberedRows(aoa);
 	return { headers, rows };
+}
+
+// ---------------------------------------------------------------------------
+// CSV text. The browser reports a .csv as text/csv or as an Excel type, and
+// Excel saves it as UTF-8 or Windows-1252, so neither can pick the decoding.
+// ---------------------------------------------------------------------------
+
+/** True for a CSV whatever MIME type the browser reported for it. */
+export function isCsvFile(file: { name: string; type: string }): boolean {
+	if (/\.csv$/i.test(file.name)) return true;
+	return file.type === "text/csv" && !/\.xlsx?$/i.test(file.name);
+}
+
+/**
+ * Decodes CSV bytes: UTF-16 when its byte order mark says so, otherwise UTF-8
+ * (dropping a BOM), or Windows-1252 when the bytes are not valid UTF-8.
+ */
+export function decodeCsvText(bytes: ArrayBuffer | Uint8Array): string {
+	const head = new Uint8Array(
+		bytes instanceof Uint8Array ? bytes.subarray(0, 2) : bytes.slice(0, 2),
+	);
+	if (head[0] === 0xff && head[1] === 0xfe) {
+		return new TextDecoder("utf-16le").decode(bytes);
+	}
+	if (head[0] === 0xfe && head[1] === 0xff) {
+		return new TextDecoder("utf-16be").decode(bytes);
+	}
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		return new TextDecoder("windows-1252").decode(bytes);
+	}
+}
+
+/** Candidates in order of preference when two are found on as many lines. */
+const CSV_SEPARATORS = [";", "\t", ",", "|"];
+
+/** Lines read to choose the separator: a title block plus a few data rows. */
+const SEPARATOR_SAMPLE_LINES = 10;
+
+/**
+ * Picks the column separator of a CSV text: the candidate found, outside
+ * quotes, on the most of its first lines. A count of characters is misled by
+ * pt-BR decimals and by commas in product names, so a tie goes to the
+ * semicolon. Undefined when no candidate is present.
+ */
+export function detectCsvSeparator(text: string): string | undefined {
+	const linesWith = new Map<string, number>();
+	let onLine = new Set<string>();
+	let lineHasText = false;
+	let inQuotes = false;
+	let lines = 0;
+
+	const closeLine = () => {
+		if (lineHasText) lines += 1;
+		for (const separator of onLine) {
+			linesWith.set(separator, (linesWith.get(separator) ?? 0) + 1);
+		}
+		onLine = new Set();
+		lineHasText = false;
+	};
+
+	for (const char of text) {
+		if (lines >= SEPARATOR_SAMPLE_LINES) break;
+		if (char === '"') inQuotes = !inQuotes;
+		if (inQuotes) continue;
+		if (char === "\n" || char === "\r") {
+			closeLine();
+			continue;
+		}
+		lineHasText = true;
+		if (CSV_SEPARATORS.includes(char)) onLine.add(char);
+	}
+	closeLine();
+
+	let best: string | undefined;
+	for (const separator of CSV_SEPARATORS) {
+		const count = linesWith.get(separator) ?? 0;
+		if (count > (best === undefined ? 0 : (linesWith.get(best) ?? 0))) {
+			best = separator;
+		}
+	}
+	return best;
 }

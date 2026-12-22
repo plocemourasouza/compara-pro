@@ -88,14 +88,42 @@ export async function PUT(request: Request, { params }: RouteParams) {
 			select: { id: true },
 		});
 		const validIds = valid.map((c) => c.id);
+		const keep = validIds.length ? validIds : ["__none__"];
+
+		// Só a agência dona responde um Pedido, e só enquanto representa o
+		// fornecedor: tirá-lo dela com Pedido em análise o deixaria sem resposta.
+		const removed = await prisma.representativeSupplier.findMany({
+			where: {
+				representativeCompanyId: agencyId,
+				supplierCompanyId: { notIn: keep },
+			},
+			select: { supplierCompanyId: true },
+		});
+		if (removed.length > 0) {
+			const openOrders = await prisma.preOrder.count({
+				where: {
+					representativeId: agencyId,
+					supplierId: { in: removed.map((link) => link.supplierCompanyId) },
+					status: "ACTIVE",
+					deletedAt: null,
+				},
+			});
+			if (openOrders > 0) {
+				return NextResponse.json(
+					{
+						error:
+							"Há pedidos em análise de fornecedores que seriam desvinculados. Eles precisam ser respondidos antes.",
+					},
+					{ status: 409 },
+				);
+			}
+		}
 
 		await prisma.$transaction([
 			prisma.representativeSupplier.deleteMany({
 				where: {
 					representativeCompanyId: agencyId,
-					supplierCompanyId: {
-						notIn: validIds.length ? validIds : ["__none__"],
-					},
+					supplierCompanyId: { notIn: keep },
 				},
 			}),
 			prisma.representativeSupplier.createMany({

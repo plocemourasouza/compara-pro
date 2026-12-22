@@ -15,10 +15,19 @@ export interface RowSelection {
 	included: boolean;
 	supplierId: string;
 	quantity: number;
+	/**
+	 * Who put `supplierId` there. `true`: the desk did (ticking the row, "Marcar
+	 * todos", a filter fallback), so the row keeps following the row winner.
+	 * `false`: the buyer clicked that price, so it stays while it can be seen.
+	 * Absent: opening default of a row that was never ticked.
+	 */
+	auto?: boolean;
 }
 
 export type SelectionMap = Record<string, RowSelection>;
 export type HiddenSuppliers = ReadonlySet<string>;
+/** Suppliers that have a drawn column when the columns are capped. */
+export type ShownSuppliers = ReadonlySet<string>;
 
 function visible(
 	offers: SelectionOffer[],
@@ -27,21 +36,29 @@ function visible(
 	return offers.filter((o) => !hidden.has(o.supplierId));
 }
 
-/** Lowest visible price; ties go to the first supplier in alphabetical column order. */
+function beats(
+	offer: SelectionOffer,
+	best: SelectionOffer,
+	prefer?: ShownSuppliers,
+): boolean {
+	if (offer.price !== best.price) return offer.price < best.price;
+	if (prefer && prefer.has(offer.supplierId) !== prefer.has(best.supplierId))
+		return prefer.has(offer.supplierId);
+	return offer.supplierName.localeCompare(best.supplierName, "pt-BR") < 0;
+}
+
+/**
+ * Lowest visible price. On a price tie a supplier with a drawn column (`prefer`)
+ * comes before one without, then the first in alphabetical order.
+ */
 export function bestVisibleOffer(
 	offers: SelectionOffer[],
 	hidden: HiddenSuppliers,
+	prefer?: ShownSuppliers,
 ): SelectionOffer | null {
 	let best: SelectionOffer | null = null;
 	for (const offer of visible(offers, hidden)) {
-		if (
-			!best ||
-			offer.price < best.price ||
-			(offer.price === best.price &&
-				offer.supplierName.localeCompare(best.supplierName, "pt-BR") < 0)
-		) {
-			best = offer;
-		}
+		if (!best || beats(offer, best, prefer)) best = offer;
 	}
 	return best;
 }
@@ -84,28 +101,21 @@ export function visibleColumns(
 		.sort(byName);
 }
 
-/** Chip-hidden suppliers plus those capped out of the columns: what the table really shows. */
-export function displayHidden(
-	rows: SelectionRow[],
-	hidden: HiddenSuppliers,
-	max = MAX_COLUMNS,
-): Set<string> {
-	const shown = new Set(visibleColumns(rows, hidden, max).map((c) => c.id));
-	const out = new Set(hidden);
-	for (const row of rows) {
-		for (const offer of row.offers) {
-			if (!shown.has(offer.supplierId)) out.add(offer.supplierId);
-		}
-	}
-	return out;
-}
-
-function inColumns(
+/**
+ * Whether the buyer can see `supplierId` on the row: the supplier is enabled in
+ * the chips and, when the columns are capped (`shown`), it either has a drawn
+ * column or is the row winner (named in the "Melhor oferta" column).
+ */
+function selectable(
 	row: SelectionRow,
 	supplierId: string,
 	hidden: HiddenSuppliers,
+	shown?: ShownSuppliers,
 ): boolean {
-	return visible(row.offers, hidden).some((o) => o.supplierId === supplierId);
+	if (!visible(row.offers, hidden).some((o) => o.supplierId === supplierId))
+		return false;
+	if (!shown || shown.has(supplierId)) return true;
+	return bestVisibleOffer(row.offers, hidden, shown)?.supplierId === supplierId;
 }
 
 function sheetQuantity(row: SelectionRow): number {
@@ -130,15 +140,21 @@ export function toggleRow(
 	row: SelectionRow,
 	included: boolean,
 	hidden: HiddenSuppliers,
+	shown?: ShownSuppliers,
 ): SelectionMap {
 	const current = sel[row.id];
 	if (!current) return sel;
 	if (!included) return { ...sel, [row.id]: { ...current, included: false } };
-	const best = bestVisibleOffer(row.offers, hidden);
+	const best = bestVisibleOffer(row.offers, hidden, shown);
 	if (!best) return sel;
 	return {
 		...sel,
-		[row.id]: { ...current, included: true, supplierId: best.supplierId },
+		[row.id]: {
+			...current,
+			included: true,
+			supplierId: best.supplierId,
+			auto: true,
+		},
 	};
 }
 
@@ -149,27 +165,38 @@ export function chooseOffer(
 ): SelectionMap {
 	const current = sel[rowId];
 	if (!current) return sel;
-	return { ...sel, [rowId]: { ...current, included: true, supplierId } };
+	return {
+		...sel,
+		[rowId]: { ...current, included: true, supplierId, auto: false },
+	};
 }
 
-/** Ticks every row that has a visible offer; rows without one stay as they are. */
+/**
+ * Ticks every row that has a visible offer, at the row winner; rows without one
+ * stay as they are. Only a supplier the buyer clicked and can still see is kept.
+ */
 export function markAll(
 	rows: SelectionRow[],
 	hidden: HiddenSuppliers,
 	sel: SelectionMap,
+	shown?: ShownSuppliers,
 ): SelectionMap {
 	const out: SelectionMap = { ...sel };
 	for (const row of rows) {
 		const current = out[row.id];
-		const best = bestVisibleOffer(row.offers, hidden);
+		const best = bestVisibleOffer(row.offers, hidden, shown);
 		if (!current || !best) continue;
-		out[row.id] = {
-			...current,
-			included: true,
-			supplierId: inColumns(row, current.supplierId, hidden)
-				? current.supplierId
-				: best.supplierId,
-		};
+		const clicked =
+			current.auto === false &&
+			selectable(row, current.supplierId, hidden, shown);
+		out[row.id] = clicked
+			? { ...current, included: true }
+			: {
+					...current,
+					included: true,
+					supplierId: best.supplierId,
+					auto: true,
+				};
 	}
 	return out;
 }
@@ -181,22 +208,69 @@ export function unmarkAll(sel: SelectionMap): SelectionMap {
 	return out;
 }
 
-/** After the hidden set changes: re-point rows whose supplier left the displayed columns to the row winner, untick rows left with none. */
+/**
+ * After the enabled suppliers or the drawn columns change: ticked rows the desk
+ * assigned (`auto`) follow the row winner, so a supplier that comes back takes
+ * its rows back; a supplier the buyer clicked stays while it can be seen and
+ * falls back to the winner otherwise. Rows left with no offer are unticked.
+ * Unticked rows are left alone (ticking always starts from the winner).
+ */
 export function reconcileHidden(
 	sel: SelectionMap,
 	rows: SelectionRow[],
 	hidden: HiddenSuppliers,
+	shown?: ShownSuppliers,
 ): SelectionMap {
 	const out: SelectionMap = { ...sel };
 	for (const row of rows) {
 		const current = out[row.id];
-		if (!current || inColumns(row, current.supplierId, hidden)) continue;
-		const best = bestVisibleOffer(row.offers, hidden);
+		if (!current?.included) continue;
+		if (
+			current.auto !== true &&
+			selectable(row, current.supplierId, hidden, shown)
+		)
+			continue;
+		const best = bestVisibleOffer(row.offers, hidden, shown);
 		out[row.id] = best
-			? { ...current, supplierId: best.supplierId }
+			? { ...current, supplierId: best.supplierId, auto: true }
 			: { ...current, included: false };
 	}
 	return out;
+}
+
+/**
+ * Selection for a reloaded comparison: rows that still exist keep their tick,
+ * quantity and supplier. A row whose supplier no longer offers it (or that had
+ * none) takes the best offer, unticked.
+ */
+export function mergeSelection(
+	prev: SelectionMap,
+	rows: SelectionRow[],
+): SelectionMap {
+	const out = initialSelection(rows);
+	for (const row of rows) {
+		const before = prev[row.id];
+		const fresh = out[row.id];
+		if (!before || !fresh) continue;
+		const kept = row.offers.some((o) => o.supplierId === before.supplierId);
+		out[row.id] = kept ? before : { ...fresh, quantity: before.quantity };
+	}
+	return out;
+}
+
+/** Lowest visible price of each row times its quantity on the desk. */
+export function bestOfferTotal(
+	rows: SelectionRow[],
+	hidden: HiddenSuppliers,
+	sel: SelectionMap,
+): number {
+	let total = 0;
+	for (const row of rows) {
+		const best = bestVisibleOffer(row.offers, hidden);
+		if (best)
+			total += best.price * (sel[row.id]?.quantity ?? sheetQuantity(row));
+	}
+	return total;
 }
 
 /** Stable: rows without a visible offer move to the end. */

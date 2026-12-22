@@ -10,6 +10,10 @@ import {
 	TransitionError,
 	validatePartial,
 } from "./pre-order-rules";
+import {
+	type RepresentativeScope,
+	representativeOwnsPreOrder,
+} from "./pre-order-scope";
 import { PreOrderService } from "./pre-order-service";
 
 export class ForbiddenError extends Error {
@@ -45,22 +49,28 @@ function toDateOnly(isoDate: string): Date {
 }
 
 /**
- * Bulk pre-flight: every id must exist, belong to a represented supplier and
- * still be ACTIVE. Throws before anything is written, so a bulk answer is
- * all-or-nothing up to concurrent changes (respond still re-checks atomically).
+ * Bulk pre-flight: every id must exist, belong to the user's agency (and to a
+ * supplier it still represents) and still be ACTIVE. Throws before anything is
+ * written, so a bulk answer is all-or-nothing up to concurrent changes
+ * (respond still re-checks atomically).
  */
 export async function assertRespondable(
 	preOrderIds: readonly string[],
-	representedSupplierIds: readonly string[],
+	scope: RepresentativeScope,
 ): Promise<void> {
 	const ids = [...new Set(preOrderIds)];
 	const orders = await prisma.preOrder.findMany({
 		where: { id: { in: ids } },
-		select: { id: true, supplierId: true, status: true },
+		select: {
+			id: true,
+			supplierId: true,
+			representativeId: true,
+			status: true,
+		},
 	});
 	if (
 		orders.length !== ids.length ||
-		orders.some((o) => !representedSupplierIds.includes(o.supplierId))
+		orders.some((o) => !representativeOwnsPreOrder(scope, o))
 	) {
 		throw new ForbiddenError();
 	}
@@ -70,20 +80,21 @@ export async function assertRespondable(
 }
 
 /**
- * Representative answers an ACTIVE Pedido. Ownership is by represented
- * supplier (D-3); the status flip is a conditional update so a concurrent
+ * Representative answers an ACTIVE Pedido. A Pedido belongs to ONE agency
+ * (`representativeId`): another agency of the same supplier gets a
+ * ForbiddenError. The status flip is a conditional update so a concurrent
  * answer or cancel loses with a TransitionError. `notes` is never written.
  */
 export async function respond(
 	preOrderId: string,
-	representedSupplierIds: readonly string[],
+	scope: RepresentativeScope,
 	input: RespondPreOrderData,
 ): Promise<LifecycleResult> {
 	const order = await prisma.preOrder.findUnique({
 		where: { id: preOrderId },
 		select: orderSelect,
 	});
-	if (!order || !representedSupplierIds.includes(order.supplierId)) {
+	if (!order || !representativeOwnsPreOrder(scope, order)) {
 		throw new ForbiddenError();
 	}
 
@@ -94,12 +105,25 @@ export async function respond(
 
 	const itemIds = order.items.map((i) => i.id);
 	let rejectedCount = 0;
-	const reasonById = new Map<string, string | null>();
+	// Reasons of the not-fulfilled items as two parallel arrays, so they are
+	// written by ONE statement however many distinct reasons there are.
+	const reasonItemIds: string[] = [];
+	const reasons: string[] = [];
 	if (input.action === "PARTIAL") {
 		const check = validatePartial(itemIds, input.acceptedItemIds);
 		if (!check.ok) throw new InvalidResponseError(check.reason);
+		const reasonById = new Map<string, string>();
 		for (const nf of input.notFulfilled ?? []) {
-			reasonById.set(nf.itemId, nf.reason?.trim() || null);
+			const reason = nf.reason?.trim();
+			if (reason) reasonById.set(nf.itemId, reason);
+		}
+		const accepted = new Set(input.acceptedItemIds);
+		for (const id of itemIds) {
+			if (accepted.has(id)) continue;
+			const reason = reasonById.get(id);
+			if (!reason) continue;
+			reasonItemIds.push(id);
+			reasons.push(reason);
 		}
 		rejectedCount = itemIds.length - input.acceptedItemIds.length;
 	}
@@ -126,24 +150,27 @@ export async function respond(
 				data: { status: "ACCEPTED" },
 			});
 		} else if (input.action === "PARTIAL") {
+			// Fixed number of statements: the transaction keeps the default 5 s
+			// timeout, so it must not grow with the items or with their reasons.
+			const acceptedItemIds = [...input.acceptedItemIds];
 			await tx.preOrderItem.updateMany({
-				where: {
-					preOrderId,
-					id: { in: [...input.acceptedItemIds] },
-					deletedAt: null,
-				},
+				where: { preOrderId, id: { in: acceptedItemIds }, deletedAt: null },
 				data: { status: "ACCEPTED" },
 			});
-			const accepted = new Set(input.acceptedItemIds);
-			for (const id of itemIds) {
-				if (accepted.has(id)) continue;
-				await tx.preOrderItem.update({
-					where: { id },
-					data: {
-						status: "NOT_FULFILLED",
-						notFulfilledReason: reasonById.get(id) ?? null,
-					},
-				});
+			await tx.preOrderItem.updateMany({
+				where: { preOrderId, id: { notIn: acceptedItemIds }, deletedAt: null },
+				data: { status: "NOT_FULFILLED", notFulfilledReason: null },
+			});
+			if (reasonItemIds.length > 0) {
+				// One UPDATE for every reason (`updatedAt` was set just above).
+				await tx.$executeRaw`
+					UPDATE "public"."pre_order_items" AS i
+					SET "notFulfilledReason" = v.reason
+					FROM unnest(${reasonItemIds}::text[], ${reasons}::text[]) AS v(id, reason)
+					WHERE i.id = v.id
+						AND i."preOrderId" = ${preOrderId}
+						AND i."deletedAt" IS NULL
+						AND i.status = 'NOT_FULFILLED'`;
 			}
 		}
 	});

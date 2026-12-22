@@ -1,7 +1,11 @@
 import type { NotificationType } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { sendNotificationEmail } from "@/lib/email/mailer";
-import { preOrderScopeWhere } from "@/lib/services/pre-order-scope";
+import { PreOrderCreateError } from "@/lib/services/pre-order-rules";
+import {
+	type PreOrderScope,
+	preOrderScopeWhere,
+} from "@/lib/services/pre-order-scope";
 import type {
 	CreatePreOrderBatchData,
 	CreatePreOrderData,
@@ -177,7 +181,9 @@ export class PreOrderService {
 			select: { clientId: true },
 		});
 		if (!comparison || comparison.clientId !== clientId) {
-			throw new Error("Comparação não encontrada ou não autorizada");
+			throw new PreOrderCreateError(
+				"Comparação não encontrada ou não autorizada",
+			);
 		}
 
 		const created = await prisma.$transaction(async (tx) => {
@@ -244,8 +250,26 @@ export class PreOrderService {
 					select: { representativeCompanyId: true },
 				});
 				if (!carteira) {
-					throw new Error(
+					throw new PreOrderCreateError(
 						"Fornecedor sem vínculo de carteira com o cliente — pedido exige representante",
+					);
+				}
+
+				// Só a agência dona do Pedido o responde, e só enquanto representa o
+				// fornecedor: sem esse vínculo o Pedido nasceria sem ninguém para
+				// responder.
+				const representation = await tx.representativeSupplier.findUnique({
+					where: {
+						representativeCompanyId_supplierCompanyId: {
+							representativeCompanyId: carteira.representativeCompanyId,
+							supplierCompanyId: group.supplierId,
+						},
+					},
+					select: { id: true },
+				});
+				if (!representation) {
+					throw new PreOrderCreateError(
+						"Fornecedor sem representante ativo para este cliente — o pedido não pode ser enviado",
 					);
 				}
 
@@ -278,7 +302,9 @@ export class PreOrderService {
 			}
 
 			if (results.length === 0) {
-				throw new Error("Nenhum produto válido para criar pedido");
+				throw new PreOrderCreateError(
+					"Nenhum produto válido para criar pedido",
+				);
 			}
 			return results;
 		});
@@ -410,7 +436,7 @@ export class PreOrderService {
 	}
 
 	static async listPreOrders(
-		scope: { clientId?: string | null; supplierIds?: string[] },
+		scope: PreOrderScope,
 		role: "CLIENT" | "REPRESENTATIVE" | "ADMIN",
 		page: number = 1,
 		limit: number = 10,
@@ -469,9 +495,9 @@ export class PreOrderService {
 		data?: Record<string, unknown>,
 	) {
 		try {
-			// Get users from company
+			// Get users from company (soft-deleted users are not notified)
 			const users = await prisma.user.findMany({
-				where: { companyId },
+				where: { companyId, deletedAt: null },
 				select: { id: true, email: true },
 			});
 

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthError } from "@/lib/auth-server";
 import { ForbiddenError, InvalidResponseError } from "./pre-order-lifecycle";
-import { TransitionError } from "./pre-order-rules";
+import { PreOrderCreateError, TransitionError } from "./pre-order-rules";
 
 /**
  * Maps lifecycle/auth errors to HTTP responses with generic messages.
@@ -17,7 +17,10 @@ export function lifecycleErrorResponse(error: unknown, action: string) {
 	if (error instanceof ForbiddenError) {
 		return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 	}
-	if (error instanceof InvalidResponseError) {
+	if (
+		error instanceof InvalidResponseError ||
+		error instanceof PreOrderCreateError
+	) {
 		return NextResponse.json({ error: error.message }, { status: 400 });
 	}
 	if (error instanceof TransitionError) {

@@ -424,7 +424,11 @@ export function LandingPage() {
 							>
 								<span className="button-lead">
 									<span className="wa-badge" aria-hidden="true">
-										<svg className="wa-icon" viewBox="0 0 24 24">
+										<svg
+											className="wa-icon"
+											viewBox="0 0 24 24"
+											aria-hidden="true"
+										>
 											<use href="#cp-whatsapp"></use>
 										</svg>
 									</span>

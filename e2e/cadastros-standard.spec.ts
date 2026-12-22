@@ -49,7 +49,10 @@ test.describe("cadastros — padrão lista → detalhe → editar", () => {
 		await page.getByRole("button", { name: /novo administrador/i }).click();
 		await page.waitForURL("**/admin/users/novo", { timeout: 15_000 });
 		await expect(
-			page.getByRole("heading", { level: 1, name: /criar novo administrador/i }),
+			page.getByRole("heading", {
+				level: 1,
+				name: /criar novo administrador/i,
+			}),
 		).toBeVisible();
 	});
 

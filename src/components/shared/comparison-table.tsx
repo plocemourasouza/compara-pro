@@ -28,11 +28,12 @@ export interface ComparisonTableRow {
 	meta?: string;
 	quantity: number;
 	included: boolean;
-	/** Offers from the displayed supplier columns only. */
+	/** Offers from every supplier enabled in the filter chips, drawn as a column or not. */
 	offers: ComparisonOffer[];
-	/** Lowest price among the displayed columns. */
+	/** Lowest price among the enabled suppliers; may have no column of its own. */
 	winnerSupplierId?: string;
 	selectedSupplierId?: string;
+	/** No supplier at all sells the item (not just the enabled ones). */
 	unmatched: boolean;
 }
 
@@ -65,13 +66,15 @@ export function ComparisonTable({
 			{totalVisibleSuppliers > columns.length && (
 				<p className="text-sm text-muted-foreground">
 					Mostrando {columns.length} de {totalVisibleSuppliers} fornecedores —
-					use os filtros para trocar.
+					use os filtros para trocar. O menor preço considera todos os
+					fornecedores selecionados e aparece na coluna Melhor oferta.
 				</p>
 			)}
 			<Table>
 				<caption className="sr-only">
 					Preço unitário de cada item por fornecedor. O menor preço da linha
-					aparece em verde com o selo Melhor.
+					aparece em verde com o selo Melhor, e o fornecedor vencedor é nomeado
+					na coluna Melhor oferta.
 				</caption>
 				<TableHeader>
 					<TableRow>
@@ -93,6 +96,7 @@ export function ComparisonTable({
 								</span>
 							</TableHead>
 						))}
+						<TableHead>Melhor oferta</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -103,13 +107,20 @@ export function ComparisonTable({
 						const chosen = row.offers.find(
 							(offer) => offer.supplierId === row.selectedSupplierId,
 						);
-						const above = chosen && winner ? chosen.price - winner.price : 0;
+						const above =
+							row.included && chosen && winner
+								? chosen.price - winner.price
+								: 0;
+						const noOffer = row.offers.length === 0;
+						const winnerHasColumn = columns.some(
+							(column) => column.id === winner?.supplierId,
+						);
 						return (
 							<TableRow key={row.id} className="group">
 								<TableCell className={stickyCheck}>
 									<Checkbox
 										checked={row.included}
-										disabled={row.unmatched}
+										disabled={noOffer}
 										aria-label={`Incluir ${row.name}`}
 										onCheckedChange={(checked) =>
 											onToggleIncluded(row.id, checked === true)
@@ -136,6 +147,11 @@ export function ComparisonTable({
 											</Button>
 										</div>
 									)}
+									{noOffer && !row.unmatched && (
+										<p className="mt-1 text-sm text-muted-foreground">
+											Sem oferta dos fornecedores selecionados
+										</p>
+									)}
 									{above > 0 && (
 										<p className="mt-1 text-xs text-destructive">
 											+{formatCurrency(above)} acima do melhor preço
@@ -143,19 +159,23 @@ export function ComparisonTable({
 									)}
 								</TableCell>
 								<TableCell>
-									{row.unmatched ? (
+									{noOffer ? (
 										<span className="text-muted-foreground">—</span>
 									) : (
 										<Input
 											type="number"
 											min={1}
+											step={1}
 											aria-label={`Quantidade de ${row.name}`}
 											className="w-20"
 											value={row.quantity}
 											onChange={(event) =>
 												onQuantityChange(
 													row.id,
-													Math.max(1, Number(event.target.value) || 1),
+													Math.max(
+														1,
+														Math.trunc(Number(event.target.value)) || 1,
+													),
 												)
 											}
 										/>
@@ -191,6 +211,34 @@ export function ComparisonTable({
 										</TableCell>
 									);
 								})}
+								<TableCell>
+									{winner ? (
+										<div className="flex flex-col items-start gap-1">
+											<span
+												className="block max-w-40 truncate font-medium text-foreground"
+												title={winner.supplierName}
+											>
+												{winner.supplierName}
+											</span>
+											{!winnerHasColumn && (
+												<PriceOffer
+													price={winner.price}
+													supplierName={winner.supplierName}
+													best
+													selected={
+														row.included &&
+														row.selectedSupplierId === winner.supplierId
+													}
+													onSelect={() =>
+														onSelectSupplier(row.id, winner.supplierId)
+													}
+												/>
+											)}
+										</div>
+									) : (
+										<span className="text-muted-foreground">—</span>
+									)}
+								</TableCell>
 							</TableRow>
 						);
 					})}

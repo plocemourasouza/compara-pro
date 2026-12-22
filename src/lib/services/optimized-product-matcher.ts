@@ -83,18 +83,22 @@ export interface ComparisonMetrics {
 
 /**
  * A stored comparison is still current only if it was computed strictly after
- * the newest active supplier list and the newest carteira link. A tie
- * recomputes: equal instants cannot prove the comparison saw that data.
+ * the newest active supplier list, the newest carteira link and the newest
+ * change to a carteira supplier's product. A tie recomputes: equal instants
+ * cannot prove the comparison saw that data.
  */
 export function isComparisonFresh(
 	comparisonCreatedAt: Date,
 	latestSupplierListAt: Date | null,
 	latestCarteiraLinkAt: Date | null,
+	latestProductChangeAt: Date | null = null,
 ): boolean {
 	const created = comparisonCreatedAt.getTime();
-	return [latestSupplierListAt, latestCarteiraLinkAt].every(
-		(at) => at === null || created > at.getTime(),
-	);
+	return [
+		latestSupplierListAt,
+		latestCarteiraLinkAt,
+		latestProductChangeAt,
+	].every((at) => at === null || created > at.getTime());
 }
 
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional static utility namespace with @cached decorator
@@ -124,27 +128,57 @@ export class OptimizedProductMatcher {
 				where: { clientCompanyId: clientId },
 				select: { supplierCompanyId: true },
 			});
-			const [lists, linkAgg] = await Promise.all([
-				prisma.uploadHistory.aggregate({
-					where: {
-						companyId: { in: links.map((l) => l.supplierCompanyId) },
-						uploadType: "SUPPLIER_PRODUCTS",
-						isActive: true,
-						status: "COMPLETED",
-					},
-					_max: { processedAt: true },
-				}),
-				prisma.supplierClient.aggregate({
-					where: { clientCompanyId: clientId },
-					_max: { createdAt: true },
-				}),
-			]);
+			const supplierIds = links.map((l) => l.supplierCompanyId);
+			const [lists, linkAgg, productAgg, unlinkedOffer, changedOfferProduct] =
+				await Promise.all([
+					prisma.uploadHistory.aggregate({
+						where: {
+							companyId: { in: supplierIds },
+							uploadType: "SUPPLIER_PRODUCTS",
+							isActive: true,
+							status: "COMPLETED",
+						},
+						_max: { processedAt: true },
+					}),
+					prisma.supplierClient.aggregate({
+						where: { clientCompanyId: clientId },
+						_max: { createdAt: true },
+					}),
+					// Manual edits, deactivation and soft delete all go through an
+					// update, so no isActive/deletedAt filter here.
+					prisma.product.aggregate({
+						where: { companyId: { in: supplierIds } },
+						_max: { updatedAt: true },
+					}),
+					// Removing a carteira link moves no timestamp: detect it by an
+					// offer stored from a supplier that is no longer linked.
+					prisma.supplierMatch.findFirst({
+						where: {
+							comparisonMatch: { comparisonId: latest.id },
+							supplierCompanyId: { notIn: supplierIds },
+						},
+						select: { id: true },
+					}),
+					// A product moved to a supplier outside the carteira leaves the
+					// aggregate above while its stored offer still names the old
+					// supplier: check the offered products whatever their company.
+					prisma.supplierMatch.findFirst({
+						where: {
+							comparisonMatch: { comparisonId: latest.id },
+							supplierProduct: { updatedAt: { gte: latest.createdAt } },
+						},
+						select: { id: true },
+					}),
+				]);
 
 			if (
+				!unlinkedOffer &&
+				!changedOfferProduct &&
 				isComparisonFresh(
 					latest.createdAt,
 					lists._max.processedAt,
 					linkAgg._max.createdAt,
+					productAgg._max.updatedAt,
 				)
 			) {
 				return { comparisonId: latest.id, reused: true };
@@ -337,7 +371,7 @@ export class OptimizedProductMatcher {
 		});
 
 		if (!clientUpload) {
-			throw ErrorFactory.business.companyNotFound(clientId, requestId);
+			throw ErrorFactory.business.uploadNotFound(uploadId, requestId);
 		}
 
 		// Cache for future use

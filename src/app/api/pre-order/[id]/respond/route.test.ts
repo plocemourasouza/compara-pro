@@ -53,11 +53,37 @@ describe("POST /api/pre-order/[id]/respond", () => {
 
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ success: true, status: "FINALIZED" });
-		expect(lifecycle.respond).toHaveBeenCalledWith("po-1", ["sup-1"], {
-			action: "CONFIRM",
-			deliveryForecast: future,
-		});
+		expect(lifecycle.respond).toHaveBeenCalledWith(
+			"po-1",
+			{ representativeId: "rep-1", supplierIds: ["sup-1"] },
+			{ action: "CONFIRM", deliveryForecast: future },
+		);
 		expect(requireAuth).toHaveBeenCalledWith(["REPRESENTATIVE"]);
+	});
+
+	it("403: outra agência do mesmo fornecedor — o escopo leva a agência do usuário, não só os fornecedores", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(
+			fakeUser("REPRESENTATIVE", "rep-2") as never,
+		);
+		// O lifecycle recusa quando a agência do escopo não é a dona do Pedido.
+		lifecycle.respond.mockImplementation(
+			async (_id: string, scope: { representativeId?: string | null }) => {
+				if (scope.representativeId !== "rep-1") {
+					throw new lifecycle.ForbiddenError();
+				}
+				return { status: "FINALIZED" };
+			},
+		);
+
+		const res = await post({ action: "CONFIRM", deliveryForecast: future });
+
+		expect(res.status).toBe(403);
+		expect(await res.json()).toEqual({ error: "Acesso negado" });
+		expect(lifecycle.respond).toHaveBeenCalledWith(
+			"po-1",
+			{ representativeId: "rep-2", supplierIds: ["sup-1"] },
+			expect.anything(),
+		);
 	});
 
 	it("400: CONFIRM sem previsão", async () => {

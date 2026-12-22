@@ -20,7 +20,12 @@ export async function GET() {
 				? await getRepresentedSupplierIds(user)
 				: undefined;
 		const where = preOrderScopeWhere(
-			{ clientId: user.company?.id ?? null, supplierIds },
+			{
+				clientId: user.company?.id ?? null,
+				supplierIds,
+				representativeId:
+					user.area === "REPRESENTATIVE" ? (user.company?.id ?? null) : null,
+			},
 			user.area as "CLIENT" | "REPRESENTATIVE" | "ADMIN",
 		);
 

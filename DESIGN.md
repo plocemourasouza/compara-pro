@@ -14,6 +14,7 @@ Documented after the `/` landing redesign (Impeccable finish). Product UI inheri
 | Border | `#dce2ec` | Hairlines |
 | Card | `#ffffff` | Elevated work surfaces |
 | Success | `#1f8a65` | Approved state and the winning price |
+| Success strong | `#1f6041` | Small text on the success tint (the winning price). 4.5:1 or more. Dark mode uses `#8fdcb9`. |
 | Warning | `#3b4f86` | Pending and blocked. Not orange. |
 | Destructive | `#cf2d56` | Error and rejected |
 
@@ -36,7 +37,7 @@ Strategy: cool neutrals, one blue accent. Green marks the better price. Red mark
 The buyer comparison and any surface that marks a winning offer use the same reading as the public example:
 
 - Suppliers sit in columns. The table scrolls sideways when there are more than fit. The item column stays visible.
-- The lowest price of the row uses `bg-success/10` and `text-success`, with a check and the words "Menor preço".
+- The lowest price of the row uses `bg-success/10` and `text-success-strong`, with a check and the words "Menor preço". `text-success` on that tint is under 4.5:1 at this text size.
 - Other prices use muted text. A missing offer is an em dash.
 - The chosen offer that is not the lowest gets a `ring-primary` outline, so selection is not the same signal as the win.
 - A "Melhor oferta" column names the winning supplier.

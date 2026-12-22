@@ -85,7 +85,11 @@ describe("mesa de comparação", () => {
 		const beta = screen.getByRole("button", {
 			name: /menor preço de Fornecedor Beta/,
 		});
-		expect(beta).toHaveClass("bg-success/10", "text-success", "font-bold");
+		expect(beta).toHaveClass(
+			"bg-success/10",
+			"text-success-strong",
+			"font-bold",
+		);
 		expect(beta).toHaveTextContent("Melhor");
 
 		const alfa = screen.getByRole("button", {
@@ -146,5 +150,145 @@ describe("mesa de comparação", () => {
 		expect(
 			screen.getByRole("checkbox", { name: "Incluir Item raro" }),
 		).toBeDisabled();
+	});
+
+	it("nomeia o fornecedor vencedor na coluna Melhor oferta", () => {
+		renderTable();
+		const headers = screen
+			.getAllByRole("columnheader")
+			.map((h) => h.textContent);
+		expect(headers[headers.length - 1]).toBe("Melhor oferta");
+		const cells = screen
+			.getByRole("row", { name: /Parafuso M6/ })
+			.querySelectorAll("td");
+		const last = cells[cells.length - 1] as HTMLElement;
+		expect(last).toHaveTextContent("Fornecedor Beta");
+		// Vencedor já tem coluna: o preço não é repetido.
+		expect(within(last).queryByRole("button")).not.toBeInTheDocument();
+	});
+
+	describe("vencedor fora das colunas exibidas", () => {
+		const gama = {
+			supplierId: "gama",
+			supplierName: "Fornecedor Gama",
+			price: 0.3,
+		};
+		const [parafuso] = rows;
+		if (!parafuso) throw new Error("fixture ausente");
+		const capped: ComparisonTableRow = {
+			...parafuso,
+			included: false,
+			offers: [...parafuso.offers, gama],
+			winnerSupplierId: "gama",
+			selectedSupplierId: "gama",
+		};
+
+		it("não marca como Melhor um preço exibido que não é o menor", () => {
+			renderTable({ rows: [capped] });
+			for (const id of ["Alfa", "Beta"]) {
+				const button = screen.getByRole("button", {
+					name: new RegExp(`de Fornecedor ${id}`),
+				});
+				expect(button).not.toHaveTextContent("Melhor");
+				expect(button).not.toHaveClass("bg-success/10");
+			}
+		});
+
+		it("mostra fornecedor e preço do vencedor na coluna Melhor oferta, selecionável", () => {
+			const onSelectSupplier = vi.fn();
+			renderTable({ rows: [capped], onSelectSupplier });
+			const cells = screen
+				.getByRole("row", { name: /Parafuso M6/ })
+				.querySelectorAll("td");
+			const last = cells[cells.length - 1] as HTMLElement;
+			expect(last).toHaveTextContent("Fornecedor Gama");
+			const button = within(last).getByRole("button", {
+				name: /R\$\s*0,30, menor preço de Fornecedor Gama/,
+			});
+			expect(button).toHaveClass("bg-success/10", "text-success-strong");
+			expect(button).toHaveAttribute("aria-pressed", "false");
+			fireEvent.click(button);
+			expect(onSelectSupplier).toHaveBeenCalledWith("parafuso", "gama");
+		});
+
+		it("mostra a oferta do vencedor como escolhida quando a linha está marcada", () => {
+			renderTable({ rows: [{ ...capped, included: true }] });
+			expect(
+				screen.getByRole("button", {
+					name: /menor preço de Fornecedor Gama, oferta escolhida/,
+				}),
+			).toHaveAttribute("aria-pressed", "true");
+		});
+
+		it("linha só com oferta fora das colunas continua selecionável", () => {
+			renderTable({
+				rows: [
+					{
+						...capped,
+						id: "vinagre",
+						name: "Vinagre",
+						offers: [gama],
+					},
+				],
+			});
+			expect(
+				screen.getByRole("checkbox", { name: "Incluir Vinagre" }),
+			).toBeEnabled();
+			expect(screen.queryByText(/Sem oferta/)).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole("button", { name: /Buscar manualmente/ }),
+			).not.toBeInTheDocument();
+			expect(
+				screen.getByRole("spinbutton", { name: "Quantidade de Vinagre" }),
+			).toBeInTheDocument();
+		});
+	});
+
+	it("oferta só de fornecedor desligado nos filtros: sem busca manual", () => {
+		renderTable({
+			rows: [
+				{
+					id: "y",
+					name: "Item filtrado",
+					quantity: 1,
+					included: false,
+					offers: [],
+					unmatched: false,
+				},
+			],
+		});
+		expect(
+			screen.getByText("Sem oferta dos fornecedores selecionados"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /Buscar manualmente/ }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.getByRole("checkbox", { name: "Incluir Item filtrado" }),
+		).toBeDisabled();
+	});
+
+	it("só avisa 'acima do melhor preço' em linha marcada", () => {
+		const unticked = rows.map((row) => ({ ...row, included: false }));
+		const { unmount } = renderTable({ rows: unticked });
+		expect(screen.queryByText(/acima do melhor preço/)).not.toBeInTheDocument();
+		unmount();
+		renderTable();
+		expect(
+			screen.getByText(/\+R\$\s*0,15 acima do melhor preço/),
+		).toBeInTheDocument();
+	});
+
+	it("quantidade decimal vira inteiro", () => {
+		const onQuantityChange = vi.fn();
+		renderTable({ onQuantityChange });
+		const input = screen.getByRole("spinbutton", {
+			name: "Quantidade de Parafuso M6",
+		});
+		fireEvent.change(input, { target: { value: "2.5" } });
+		expect(onQuantityChange).toHaveBeenLastCalledWith("parafuso", 2);
+		fireEvent.change(input, { target: { value: "0.4" } });
+		expect(onQuantityChange).toHaveBeenLastCalledWith("parafuso", 1);
+		expect(input).toHaveAttribute("step", "1");
 	});
 });

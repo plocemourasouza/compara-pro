@@ -31,7 +31,9 @@ test("rotas do fornecedor renderizam sem erro", async ({ page }) => {
 		// redirecionou para o login nem caiu em 404/erro. (/supplier/upload não
 		// tem <h1>, por isso o marcador é o menu do usuário, comum a todas.)
 		await expect(
-			page.getByRole("main").getByRole("button", { name: /Representante Demo/ }),
+			page
+				.getByRole("main")
+				.getByRole("button", { name: /Representante Demo/ }),
 		).toBeVisible({ timeout: 15_000 });
 		await expect(page).toHaveURL(new RegExp(`${route.replace(/\//g, "\\/")}$`));
 	}

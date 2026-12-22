@@ -69,10 +69,64 @@ describe("GET /api/supplier/dashboard", () => {
 				where: expect.objectContaining({
 					status: "ACCEPTED",
 					deletedAt: null,
-					preOrder: { supplierId: { in: ["sup-1"] }, status: "PARTIAL" },
+					preOrder: {
+						supplierId: { in: ["sup-1"] },
+						representativeId: "rep-1",
+						status: "PARTIAL",
+					},
 				}),
 			}),
 		);
+	});
+
+	/** Filtro de Pedido de cada consulta do painel (direto ou via item). */
+	function preOrderWheres(): Array<Record<string, unknown>> {
+		const direct = [
+			...groupBy.mock.calls,
+			...prismaMock.preOrder.aggregate.mock.calls,
+			...prismaMock.preOrder.findMany.mock.calls,
+		].map((call) => call[0]?.where as Record<string, unknown>);
+		const itemWheres = [
+			...prismaMock.preOrderItem.aggregate.mock.calls,
+			...prismaMock.preOrderItem.findMany.mock.calls,
+		].map((call) => call[0]?.where as Record<string, unknown>);
+		const viaItem = itemWheres.flatMap((where) => {
+			const branches = (where.OR as Array<Record<string, unknown>>) ?? [where];
+			return branches.map(
+				(branch) => branch.preOrder as Record<string, unknown>,
+			);
+		});
+		return [...direct, ...viaItem];
+	}
+
+	it("representante: todo Pedido do painel é da própria agência, como na lista de Pedidos", async () => {
+		arrange();
+
+		await GET();
+
+		const wheres = preOrderWheres();
+		// status, valor confirmado, recentes, aguardando + parcial e economia (2).
+		expect(wheres).toHaveLength(7);
+		for (const where of wheres) {
+			expect(where).toMatchObject({
+				supplierId: { in: ["sup-1"] },
+				representativeId: "rep-1",
+			});
+		}
+	});
+
+	it("admin (suporte): vê os Pedidos de todas as agências", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(fakeUser("ADMIN") as never);
+		arrange();
+
+		await GET();
+
+		const wheres = preOrderWheres();
+		expect(wheres).toHaveLength(7);
+		for (const where of wheres) {
+			expect(where).toMatchObject({ supplierId: { in: ["sup-1"] } });
+			expect(where).not.toHaveProperty("representativeId");
+		}
 	});
 
 	it("economia considera só itens atendidos de Parciais além dos Confirmados", async () => {

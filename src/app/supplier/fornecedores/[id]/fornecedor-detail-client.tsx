@@ -99,7 +99,10 @@ export default function FornecedorDetailClient({
 			router.push("/supplier/fornecedores");
 			router.refresh();
 		} else {
-			toast.error("Não foi possível desvincular.");
+			// 409: o servidor explica o que impede (pedidos em análise).
+			const body: { error?: string } | null =
+				res.status === 409 ? await res.json().catch(() => null) : null;
+			toast.error(body?.error ?? "Não foi possível desvincular.");
 			setRemoving(false);
 		}
 	};

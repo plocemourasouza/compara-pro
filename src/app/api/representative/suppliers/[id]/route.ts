@@ -208,6 +208,18 @@ export async function PUT(request: Request, { params }: RouteParams) {
 	}
 }
 
+// Só a agência dona responde um Pedido, e só enquanto representa o fornecedor:
+// desvincular com Pedido em análise o deixaria sem ninguém para responder.
+function openOrdersResponse() {
+	return NextResponse.json(
+		{
+			error:
+				"Há pedidos em análise deste fornecedor. Responda-os antes de desvincular.",
+		},
+		{ status: 409 },
+	);
+}
+
 // Desvincula o fornecedor (não apaga a empresa nem produtos).
 // REPRESENTATIVE remove o próprio vínculo; ADMIN remove todos os vínculos do fornecedor.
 export async function DELETE(_request: Request, { params }: RouteParams) {
@@ -216,6 +228,10 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
 
 		if (user.area === "ADMIN") {
+			const openOrders = await prisma.preOrder.count({
+				where: { supplierId: id, status: "ACTIVE", deletedAt: null },
+			});
+			if (openOrders > 0) return openOrdersResponse();
 			await prisma.representativeSupplier.deleteMany({
 				where: { supplierCompanyId: id },
 			});
@@ -243,6 +259,15 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 				{ status: 404 },
 			);
 		}
+		const openOrders = await prisma.preOrder.count({
+			where: {
+				representativeId: agencyId,
+				supplierId: id,
+				status: "ACTIVE",
+				deletedAt: null,
+			},
+		});
+		if (openOrders > 0) return openOrdersResponse();
 		await prisma.representativeSupplier.delete({ where: { id: link.id } });
 		return NextResponse.json({ success: true });
 	} catch (error) {

@@ -24,16 +24,19 @@ export async function POST(request: NextRequest) {
 		}
 		const { preOrderIds, action, notes, deliveryForecast } = parsed.data;
 
-		const representedIds = await getRepresentedSupplierIds(user);
+		const scope = {
+			representativeId: user.company?.id ?? null,
+			supplierIds: await getRepresentedSupplierIds(user),
+		};
 
 		const uniqueIds = [...new Set(preOrderIds)];
-		await assertRespondable(uniqueIds, representedIds);
+		await assertRespondable(uniqueIds, scope);
 
 		let updatedCount = 0;
 		for (const id of uniqueIds) {
 			await respond(
 				id,
-				representedIds,
+				scope,
 				action === "APPROVE"
 					? {
 							action: "CONFIRM",

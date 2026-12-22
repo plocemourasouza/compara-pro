@@ -8,9 +8,12 @@ export async function GET() {
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
 		const supplierCompanyIds = await scopedSupplierIds(user);
 
+		// ADMIN (suporte) não tem agência: vê os Pedidos de todas.
 		const insights = await buildDashboardInsights({
 			kind: "representative",
 			supplierCompanyIds,
+			representativeCompanyId:
+				user.area === "REPRESENTATIVE" ? user.company?.id : undefined,
 		});
 
 		return NextResponse.json({

@@ -1,64 +1,18 @@
-import { type NextRequest, NextResponse } from "next/server";
-import { AuthError, requireAuth } from "@/lib/auth-server";
-import { PreOrderService } from "@/lib/services/pre-order-service";
-import { createPreOrderSchema } from "@/lib/validations/pre-order";
+import { NextResponse } from "next/server";
+import { requireAuth } from "@/lib/auth-server";
+import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
 
-export async function POST(request: NextRequest) {
+// Rota legada, sem chamador: os Pedidos são criados por
+// POST /api/pre-order/create-batch. O serviço antigo (createPreOrder) gravava
+// itens com productId vazio, então a rota responde 410 sem tocar no banco.
+export async function POST() {
 	try {
-		const user = await requireAuth(["CLIENT"]);
-
-		if (!user.company) {
-			return NextResponse.json(
-				{ error: "Usuário deve estar associado a uma empresa" },
-				{ status: 400 },
-			);
-		}
-
-		const body = await request.json();
-
-		// Validar dados de entrada
-		const validationResult = createPreOrderSchema.safeParse(body);
-		if (!validationResult.success) {
-			return NextResponse.json(
-				{
-					error: "Dados inválidos",
-					details: validationResult.error.issues,
-				},
-				{ status: 400 },
-			);
-		}
-
-		// Criar pedido
-		const preOrderId = await PreOrderService.createPreOrder(
-			validationResult.data,
-			user.company.id,
-		);
-
+		await requireAuth(["CLIENT"]);
 		return NextResponse.json(
-			{
-				success: true,
-				message: "Pedido criado com sucesso",
-				preOrderId,
-			},
-			{ status: 201 },
+			{ error: "Recurso indisponível. Crie o pedido pela tela de comparação." },
+			{ status: 410 },
 		);
 	} catch (error) {
-		console.error("Create pre-order error:", error);
-
-		if (error instanceof AuthError) {
-			return NextResponse.json(
-				{ error: error.message },
-				{ status: error.status },
-			);
-		}
-
-		if (error instanceof Error) {
-			return NextResponse.json({ error: error.message }, { status: 400 });
-		}
-
-		return NextResponse.json(
-			{ error: "Erro interno do servidor" },
-			{ status: 500 },
-		);
+		return lifecycleErrorResponse(error, "Create pre-order");
 	}
 }

@@ -3,6 +3,12 @@ import {
 	cancelPreOrderSchema,
 	createPreOrderBatchSchema,
 	createPreOrderSchema,
+	MAX_BULK_PRE_ORDERS,
+	MAX_ID_LENGTH,
+	MAX_ITEMS,
+	MAX_NOTES,
+	MAX_QUANTITY,
+	MAX_SUPPLIER_GROUPS,
 	makeBulkActionSchema,
 	makeRespondPreOrderSchema,
 	todayInSaoPaulo,
@@ -92,6 +98,162 @@ describe("createPreOrderBatchSchema", () => {
 		};
 		expect(createPreOrderBatchSchema.safeParse(bad).success).toBe(false);
 	});
+
+	const withQuantity = (quantity: number) => ({
+		...valid,
+		groups: [
+			{
+				supplierId: "sup1",
+				selectedMatches: ["m1"],
+				quantities: { m1: quantity },
+			},
+		],
+	});
+
+	it("rejects a quantity above the Postgres integer range, accepts the limit", () => {
+		expect(
+			createPreOrderBatchSchema.safeParse(withQuantity(3_000_000_000)).success,
+		).toBe(false);
+		expect(
+			createPreOrderBatchSchema.safeParse(withQuantity(MAX_QUANTITY + 1))
+				.success,
+		).toBe(false);
+		expect(
+			createPreOrderBatchSchema.safeParse(withQuantity(MAX_QUANTITY)).success,
+		).toBe(true);
+	});
+
+	it("rejects fractional quantities", () => {
+		expect(createPreOrderBatchSchema.safeParse(withQuantity(1.5)).success).toBe(
+			false,
+		);
+	});
+
+	const ids = (n: number, prefix = "m") =>
+		Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+
+	it("accepts a 500-line list sent to a single supplier with every quantity", () => {
+		const matches = ids(500);
+		const ok = {
+			comparisonId: "cmp1",
+			groups: [
+				{
+					supplierId: "sup1",
+					selectedMatches: matches,
+					quantities: Object.fromEntries(matches.map((id) => [id, 12])),
+				},
+			],
+		};
+		expect(createPreOrderBatchSchema.safeParse(ok).success).toBe(true);
+	});
+
+	it("accepts a 500-line list split across 50 suppliers", () => {
+		const ok = {
+			comparisonId: "cmp1",
+			groups: Array.from({ length: 50 }, (_, g) => ({
+				supplierId: `sup${g}`,
+				selectedMatches: ids(10, `g${g}-m`),
+			})),
+		};
+		expect(createPreOrderBatchSchema.safeParse(ok).success).toBe(true);
+	});
+
+	it("accepts exactly MAX_ITEMS items and MAX_SUPPLIER_GROUPS groups", () => {
+		expect(MAX_ITEMS).toBeGreaterThanOrEqual(5000);
+		expect(MAX_SUPPLIER_GROUPS).toBeGreaterThanOrEqual(200);
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				groups: [{ supplierId: "sup1", selectedMatches: ids(MAX_ITEMS) }],
+			}).success,
+		).toBe(true);
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				groups: Array.from({ length: MAX_SUPPLIER_GROUPS }, (_, g) => ({
+					supplierId: `sup${g}`,
+					selectedMatches: [`m${g}`],
+				})),
+			}).success,
+		).toBe(true);
+	});
+
+	it("rejects more items than MAX_ITEMS, in one group or across groups", () => {
+		const oneGroup = {
+			...valid,
+			groups: [{ supplierId: "sup1", selectedMatches: ids(MAX_ITEMS + 1) }],
+		};
+		expect(createPreOrderBatchSchema.safeParse(oneGroup).success).toBe(false);
+
+		const half = Math.floor(MAX_ITEMS / 2) + 1;
+		const across = {
+			...valid,
+			groups: [
+				{ supplierId: "sup1", selectedMatches: ids(half, "a") },
+				{ supplierId: "sup2", selectedMatches: ids(half, "b") },
+			],
+		};
+		expect(createPreOrderBatchSchema.safeParse(across).success).toBe(false);
+	});
+
+	it("rejects more supplier groups than MAX_SUPPLIER_GROUPS", () => {
+		const bad = {
+			...valid,
+			groups: Array.from({ length: MAX_SUPPLIER_GROUPS + 1 }, (_, g) => ({
+				supplierId: `sup${g}`,
+				selectedMatches: [`m${g}`],
+			})),
+		};
+		expect(createPreOrderBatchSchema.safeParse(bad).success).toBe(false);
+	});
+
+	it("rejects a quantities map larger than MAX_ITEMS", () => {
+		const bad = {
+			...valid,
+			groups: [
+				{
+					supplierId: "sup1",
+					selectedMatches: ["m1"],
+					quantities: Object.fromEntries(
+						ids(MAX_ITEMS + 1).map((id) => [id, 1]),
+					),
+				},
+			],
+		};
+		expect(createPreOrderBatchSchema.safeParse(bad).success).toBe(false);
+	});
+
+	it("bounds the buyer notes and the id lengths", () => {
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				notes: "x".repeat(MAX_NOTES),
+			}).success,
+		).toBe(true);
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				notes: "x".repeat(MAX_NOTES + 1),
+			}).success,
+		).toBe(false);
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				comparisonId: "c".repeat(MAX_ID_LENGTH + 1),
+			}).success,
+		).toBe(false);
+		expect(
+			createPreOrderBatchSchema.safeParse({
+				...valid,
+				groups: [
+					{
+						supplierId: "sup1",
+						selectedMatches: ["m".repeat(MAX_ID_LENGTH + 1)],
+					},
+				],
+			}).success,
+		).toBe(false);
+	});
 });
 
 describe("createPreOrderSchema", () => {
@@ -111,6 +273,35 @@ describe("createPreOrderSchema", () => {
 			selectedMatches: [],
 		});
 		expect(bad.success).toBe(false);
+	});
+
+	it("bounds quantities (positive integers within the Postgres range) and the item count", () => {
+		const base = {
+			comparisonId: "cmp1",
+			supplierId: "sup1",
+			selectedMatches: ["m1"],
+		};
+		for (const quantity of [0, 1.5, MAX_QUANTITY + 1]) {
+			expect(
+				createPreOrderSchema.safeParse({
+					...base,
+					quantities: { m1: quantity },
+				}).success,
+			).toBe(false);
+		}
+		expect(
+			createPreOrderSchema.safeParse({ ...base, quantities: { m1: 3 } })
+				.success,
+		).toBe(true);
+		expect(
+			createPreOrderSchema.safeParse({
+				...base,
+				selectedMatches: Array.from(
+					{ length: MAX_ITEMS + 1 },
+					(_, i) => `m${i}`,
+				),
+			}).success,
+		).toBe(false);
 	});
 });
 
@@ -213,6 +404,21 @@ describe("respondPreOrderSchema", () => {
 	it("rejects an unknown action", () => {
 		expect(schema.safeParse({ action: "CANCEL" }).success).toBe(false);
 	});
+
+	it("accepts a partial answer for a 500-item Pedido and bounds the item lists", () => {
+		const partial = (accepted: number, notFulfilled: number) => ({
+			action: "PARTIAL",
+			deliveryForecast: "2026-12-20",
+			acceptedItemIds: Array.from({ length: accepted }, (_, i) => `a${i}`),
+			notFulfilled: Array.from({ length: notFulfilled }, (_, i) => ({
+				itemId: `n${i}`,
+				reason: "Sem estoque",
+			})),
+		});
+		expect(schema.safeParse(partial(300, 200)).success).toBe(true);
+		expect(schema.safeParse(partial(MAX_ITEMS + 1, 1)).success).toBe(false);
+		expect(schema.safeParse(partial(1, MAX_ITEMS + 1)).success).toBe(false);
+	});
 });
 
 describe("cancelPreOrderSchema", () => {
@@ -278,6 +484,29 @@ describe("bulkActionSchema", () => {
 		expect(
 			schema.safeParse({
 				preOrderIds: [],
+				action: "REJECT",
+				notes: "x",
+			}).success,
+		).toBe(false);
+	});
+
+	it("accepts up to MAX_BULK_PRE_ORDERS ids and rejects more", () => {
+		const reject = (n: number) => ({
+			preOrderIds: Array.from({ length: n }, (_, i) => `po-${i}`),
+			action: "REJECT",
+			notes: "x",
+		});
+		expect(schema.safeParse(reject(MAX_BULK_PRE_ORDERS)).success).toBe(true);
+		expect(schema.safeParse(reject(MAX_BULK_PRE_ORDERS + 1)).success).toBe(
+			false,
+		);
+		expect(MAX_BULK_PRE_ORDERS).toBe(100);
+	});
+
+	it("rejects an oversized id", () => {
+		expect(
+			schema.safeParse({
+				preOrderIds: ["p".repeat(MAX_ID_LENGTH + 1)],
 				action: "REJECT",
 				notes: "x",
 			}).success,

@@ -29,6 +29,8 @@ interface PreOrderResponsePanelProps {
 	preOrderId: string;
 	items: ResponsePanelItem[];
 	onDone: () => void;
+	/** Chamado em conflito (409), para recarregar o status real do pedido. */
+	onFailed?: () => void;
 }
 
 type Mode = "CONFIRM" | "PARTIAL" | "REJECT";
@@ -47,6 +49,7 @@ export function PreOrderResponsePanel({
 	preOrderId,
 	items,
 	onDone,
+	onFailed,
 }: PreOrderResponsePanelProps) {
 	const uid = useId();
 	const [mode, setMode] = useState<Mode>("CONFIRM");
@@ -121,6 +124,7 @@ export function PreOrderResponsePanel({
 					.json()
 					.catch(() => ({}));
 				toast.error(data.error ?? "Não foi possível responder ao pedido");
+				if (response.status === 409) onFailed?.();
 				return;
 			}
 			onDone();

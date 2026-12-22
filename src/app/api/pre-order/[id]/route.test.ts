@@ -42,6 +42,7 @@ function pedido(overrides: Record<string, unknown> = {}) {
 		cancelledAt: null,
 		clientId: "client-1",
 		supplierId: "sup-1",
+		representativeId: "agency-1",
 		client: { id: "client-1", name: "Loja" },
 		supplier: { id: "sup-1", name: "Fornecedor" },
 		representative: { id: "agency-1", name: "Agência" },
@@ -124,6 +125,22 @@ describe("GET /api/pre-order/[id]", () => {
 			pedido({ supplierId: "sup-other" }) as never,
 		);
 		expect((await get()).status).toBe(403);
+	});
+
+	it("403 para outra agência que representa o mesmo fornecedor (Pedido é de uma só agência)", async () => {
+		// getRepresentedSupplierIds devolve ["sup-1"]: a agência representa o
+		// fornecedor, mas o Pedido pertence à agency-1.
+		vi.mocked(requireAuth).mockResolvedValue(
+			fakeUser("REPRESENTATIVE", "agency-2") as never,
+		);
+		const res = await get();
+		expect(res.status).toBe(403);
+		expect(await res.json()).toEqual({ error: "Acesso negado" });
+	});
+
+	it("ADMIN continua vendo qualquer Pedido", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(fakeUser("ADMIN") as never);
+		expect((await get()).status).toBe(200);
 	});
 
 	it("200 para agência que representa o fornecedor", async () => {

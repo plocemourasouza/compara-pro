@@ -41,6 +41,18 @@ describe("isComparisonFresh", () => {
 	it("empate de instante recalcula (não prova que é fresca)", () => {
 		expect(isComparisonFresh(created, created, null)).toBe(false);
 	});
+
+	it("fica velha se um produto da carteira foi editado depois", () => {
+		expect(
+			isComparisonFresh(created, null, null, t("2026-12-14T12:00:01Z")),
+		).toBe(false);
+	});
+
+	it("continua fresca se a última edição de produto é anterior", () => {
+		expect(
+			isComparisonFresh(created, null, null, t("2026-12-14T11:59:59Z")),
+		).toBe(true);
+	});
 });
 
 describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
@@ -48,7 +60,15 @@ describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
 		resetPrismaMock();
 	});
 
-	function setupCarteira(listAt: Date | null, linkAt: Date | null) {
+	function setupCarteira(
+		listAt: Date | null,
+		linkAt: Date | null,
+		opts: {
+			productAt?: Date | null;
+			unlinkedOffer?: boolean;
+			changedOfferProduct?: boolean;
+		} = {},
+	) {
 		prismaMock.supplierClient.findMany.mockResolvedValue([
 			{ supplierCompanyId: "sup-1" },
 		] as never);
@@ -58,6 +78,18 @@ describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
 		prismaMock.supplierClient.aggregate.mockResolvedValue({
 			_max: { createdAt: linkAt },
 		} as never);
+		prismaMock.product.aggregate.mockResolvedValue({
+			_max: { updatedAt: opts.productAt ?? null },
+		} as never);
+		// Duas checagens sobre as ofertas guardadas: distingue pelo filtro.
+		prismaMock.supplierMatch.findFirst.mockImplementation(((args: {
+			where?: { supplierProduct?: unknown };
+		}) => {
+			const hit = args.where?.supplierProduct
+				? opts.changedOfferProduct
+				: opts.unlinkedOffer;
+			return Promise.resolve(hit ? { id: "sm-hit" } : null);
+		}) as never);
 	}
 
 	it("reutiliza a comparação fresca sem criar outra", async () => {
@@ -147,5 +179,138 @@ describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
 			where: { clientCompanyId: "client-1" },
 			_max: { createdAt: true },
 		});
+	});
+
+	it("recalcula quando um produto da carteira foi editado depois da comparação", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValue({
+			id: "cmp-old",
+			createdAt: t("2026-12-14T12:00:00Z"),
+		} as never);
+		// Sem lista nova nem vínculo novo: só a edição manual do produto.
+		setupCarteira(t("2026-12-14T10:00:00Z"), t("2026-12-10T10:00:00Z"), {
+			productAt: t("2026-12-15T09:00:00Z"),
+		});
+		const create = vi
+			.spyOn(OptimizedProductMatcher, "createComparison")
+			.mockResolvedValue({ comparisonId: "cmp-new", metrics: {} } as never);
+
+		const result = await OptimizedProductMatcher.getOrCreateCurrentComparison(
+			"up-1",
+			"client-1",
+		);
+
+		expect(result).toEqual({ comparisonId: "cmp-new", reused: false });
+		create.mockRestore();
+	});
+
+	it("a edição de produto considera inativos e excluídos (desativar também invalida)", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValue({
+			id: "cmp-old",
+			createdAt: t("2026-12-14T12:00:00Z"),
+		} as never);
+		setupCarteira(null, null);
+
+		await OptimizedProductMatcher.getOrCreateCurrentComparison(
+			"up-1",
+			"client-1",
+		);
+
+		expect(prismaMock.product.aggregate.mock.calls[0]?.[0]).toEqual({
+			where: { companyId: { in: ["sup-1"] } },
+			_max: { updatedAt: true },
+		});
+	});
+
+	it("recalcula quando a comparação guarda oferta de fornecedor que saiu da carteira", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValue({
+			id: "cmp-old",
+			createdAt: t("2026-12-14T12:00:00Z"),
+		} as never);
+		// Remover vínculo não move nenhum timestamp: só a checagem de conjunto pega.
+		setupCarteira(t("2026-12-14T10:00:00Z"), t("2026-12-10T10:00:00Z"), {
+			unlinkedOffer: true,
+		});
+		const create = vi
+			.spyOn(OptimizedProductMatcher, "createComparison")
+			.mockResolvedValue({ comparisonId: "cmp-new", metrics: {} } as never);
+
+		const result = await OptimizedProductMatcher.getOrCreateCurrentComparison(
+			"up-1",
+			"client-1",
+		);
+
+		expect(result).toEqual({ comparisonId: "cmp-new", reused: false });
+		expect(prismaMock.supplierMatch.findFirst.mock.calls[0]?.[0]).toMatchObject(
+			{
+				where: {
+					comparisonMatch: { comparisonId: "cmp-old" },
+					supplierCompanyId: { notIn: ["sup-1"] },
+				},
+			},
+		);
+		create.mockRestore();
+	});
+
+	it("recalcula quando um produto ofertado foi movido para fornecedor fora da carteira", async () => {
+		const createdAt = t("2026-12-14T12:00:00Z");
+		prismaMock.comparison.findFirst.mockResolvedValue({
+			id: "cmp-old",
+			createdAt,
+		} as never);
+		// O produto saiu de sup-1: o agregado da carteira não o enxerga mais e a
+		// oferta guardada ainda aponta para sup-1, que segue vinculado.
+		setupCarteira(t("2026-12-14T10:00:00Z"), t("2026-12-10T10:00:00Z"), {
+			productAt: t("2026-12-13T10:00:00Z"),
+			changedOfferProduct: true,
+		});
+		const create = vi
+			.spyOn(OptimizedProductMatcher, "createComparison")
+			.mockResolvedValue({ comparisonId: "cmp-new", metrics: {} } as never);
+
+		const result = await OptimizedProductMatcher.getOrCreateCurrentComparison(
+			"up-1",
+			"client-1",
+		);
+
+		expect(result).toEqual({ comparisonId: "cmp-new", reused: false });
+		expect(prismaMock.supplierMatch.findFirst).toHaveBeenCalledWith({
+			where: {
+				comparisonMatch: { comparisonId: "cmp-old" },
+				supplierProduct: { updatedAt: { gte: createdAt } },
+			},
+			select: { id: true },
+		});
+		create.mockRestore();
+	});
+
+	it("fornecedor da carteira sem oferta na comparação não invalida (subconjunto, não igualdade)", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValue({
+			id: "cmp-old",
+			createdAt: t("2026-12-14T12:00:00Z"),
+		} as never);
+		prismaMock.supplierClient.findMany.mockResolvedValue([
+			{ supplierCompanyId: "sup-1" },
+			{ supplierCompanyId: "sup-sem-oferta" },
+		] as never);
+		prismaMock.uploadHistory.aggregate.mockResolvedValue({
+			_max: { processedAt: t("2026-12-14T10:00:00Z") },
+		} as never);
+		prismaMock.supplierClient.aggregate.mockResolvedValue({
+			_max: { createdAt: t("2026-12-10T10:00:00Z") },
+		} as never);
+		prismaMock.product.aggregate.mockResolvedValue({
+			_max: { updatedAt: t("2026-12-13T10:00:00Z") },
+		} as never);
+		prismaMock.supplierMatch.findFirst.mockResolvedValue(null as never);
+		const create = vi.spyOn(OptimizedProductMatcher, "createComparison");
+
+		const result = await OptimizedProductMatcher.getOrCreateCurrentComparison(
+			"up-1",
+			"client-1",
+		);
+
+		expect(result).toEqual({ comparisonId: "cmp-old", reused: true });
+		expect(create).not.toHaveBeenCalled();
+		create.mockRestore();
 	});
 });

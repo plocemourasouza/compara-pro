@@ -19,11 +19,14 @@ import { Textarea } from "@/components/ui/textarea";
 interface PreOrderCancelPanelProps {
 	preOrderId: string;
 	onDone: () => void;
+	/** Chamado em conflito (409), para recarregar o status real do pedido. */
+	onFailed?: () => void;
 }
 
 export function PreOrderCancelPanel({
 	preOrderId,
 	onDone,
+	onFailed,
 }: PreOrderCancelPanelProps) {
 	const reasonId = useId();
 	const [open, setOpen] = useState(false);
@@ -44,6 +47,7 @@ export function PreOrderCancelPanel({
 					.json()
 					.catch(() => ({}));
 				toast.error(body.error ?? "Não foi possível cancelar o pedido");
+				if (response.status === 409) onFailed?.();
 				return;
 			}
 			setOpen(false);

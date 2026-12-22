@@ -40,6 +40,10 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatCurrency, formatPct } from "@/lib/format";
+import {
+	preOrderStatusBadge,
+	preOrderStatusLabel,
+} from "@/lib/pre-order-status";
 import { formatters } from "@/lib/utils/masks";
 
 interface DashboardMetrics {
@@ -81,16 +85,6 @@ interface DashboardMetrics {
 		createdAt: string;
 	}>;
 }
-
-const PRE_ORDER_STATUS: Record<
-	string,
-	{ label: string; variant: "default" | "secondary" | "destructive" }
-> = {
-	ACTIVE: { label: "Pendente", variant: "secondary" },
-	FINALIZED: { label: "Aprovado", variant: "default" },
-	REJECTED: { label: "Rejeitado", variant: "destructive" },
-	EXPIRED: { label: "Expirado", variant: "secondary" },
-};
 
 const KPI_REFRESH_MS = 30_000;
 const INSIGHTS_REFRESH_MS = 60_000;
@@ -152,10 +146,10 @@ export default function SupplierDashboard({
 			href: "/supplier/products",
 		},
 		{
-			label: "Pedidos pendentes",
+			label: "Pedidos em análise",
 			value: metrics ? `${metrics.preOrders.pending}` : "—",
 			hint: metrics
-				? `${metrics.preOrders.approved} aprovados · ${metrics.preOrders.rejected} rejeitados`
+				? `${metrics.preOrders.approved} confirmados · ${metrics.preOrders.rejected} recusados`
 				: "",
 			icon: ShoppingCart,
 			href: "/supplier/pre-orders",
@@ -175,16 +169,16 @@ export default function SupplierDashboard({
 			href: "/supplier/clients",
 		},
 		{
-			label: "Valor aprovado",
+			label: "Valor confirmado",
 			value: metrics ? formatters.currency(metrics.preOrders.totalValue) : "—",
-			hint: metrics ? `${metrics.preOrders.approved} pedidos aprovados` : "",
+			hint: metrics ? `${metrics.preOrders.approved} pedidos confirmados` : "",
 			icon: ArrowUpRight,
 			href: "/supplier/pre-orders",
 		},
 		{
 			label: "Economia gerada",
 			value: metrics ? formatters.currency(metrics.savings) : "—",
-			hint: "Em pedidos aprovados",
+			hint: "Em pedidos confirmados",
 			icon: Wallet,
 			href: "/supplier/pre-orders",
 		},
@@ -403,16 +397,16 @@ export default function SupplierDashboard({
 						hint={`${insights.attention.activePreOrders} aguardando resposta`}
 					/>
 					<StatCard
-						title="Valor finalizado"
+						title="Valor confirmado"
 						icon={CheckCircle}
 						value={formatCurrency(insights.gmv.finalizedValue)}
-						hint="Pedidos aprovados"
+						hint="Pedidos confirmados"
 					/>
 					<StatCard
-						title="Taxa de aprovação"
+						title="Taxa de confirmação"
 						icon={Percent}
 						value={formatPct(insights.gmv.approvalRatePct)}
-						hint="Finalizados / (finalizados + rejeitados)"
+						hint="Confirmados / (confirmados + recusados)"
 					/>
 					<StatCard
 						title="Economia gerada"
@@ -440,25 +434,25 @@ export default function SupplierDashboard({
 				<div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
 					<LeaderboardCard
 						title="Top fornecedores"
-						description="Por valor de pedidos finalizados"
+						description="Por valor de pedidos confirmados"
 						items={insights.leaderboards.topSuppliers.map((s) => ({
 							id: s.supplierId,
 							name: s.name,
 							value: s.finalizedValue,
 						}))}
 						valueFormatter={formatCurrency}
-						emptyLabel="Nenhum pedido finalizado."
+						emptyLabel="Nenhum pedido confirmado."
 					/>
 					<LeaderboardCard
 						title="Top clientes"
-						description="Por gasto finalizado na carteira"
+						description="Por gasto confirmado na carteira"
 						items={insights.leaderboards.topClients.map((c) => ({
 							id: c.companyId,
 							name: c.name,
 							value: c.spend,
 						}))}
 						valueFormatter={formatCurrency}
-						emptyLabel="Nenhum pedido finalizado."
+						emptyLabel="Nenhum pedido confirmado."
 					/>
 				</div>
 			)}
@@ -471,7 +465,7 @@ export default function SupplierDashboard({
 							Top fornecedores por produto
 						</CardTitle>
 						<CardDescription>
-							Valor finalizado, empilhado pelos principais produtos.
+							Valor confirmado, empilhado pelos principais produtos.
 						</CardDescription>
 					</CardHeader>
 					<CardContent>
@@ -495,31 +489,27 @@ export default function SupplierDashboard({
 							</p>
 						) : (
 							<ul className="divide-y">
-								{metrics.recentPreOrders.map((p) => {
-									const s = PRE_ORDER_STATUS[p.status] ?? {
-										label: p.status,
-										variant: "secondary" as const,
-									};
-									return (
-										<li
-											key={p.id}
-											className="flex items-center justify-between py-3"
-										>
-											<div>
-												<p className="font-medium text-sm">{p.clientName}</p>
-												<p className="text-muted-foreground text-xs">
-													{p.supplierName} · {formatters.date(p.createdAt)}
-												</p>
-											</div>
-											<div className="flex items-center gap-3">
-												<span className="font-medium text-sm">
-													{formatters.currency(p.totalAmount)}
-												</span>
-												<Badge variant={s.variant}>{s.label}</Badge>
-											</div>
-										</li>
-									);
-								})}
+								{metrics.recentPreOrders.map((p) => (
+									<li
+										key={p.id}
+										className="flex items-center justify-between py-3"
+									>
+										<div>
+											<p className="font-medium text-sm">{p.clientName}</p>
+											<p className="text-muted-foreground text-xs">
+												{p.supplierName} · {formatters.date(p.createdAt)}
+											</p>
+										</div>
+										<div className="flex items-center gap-3">
+											<span className="font-medium text-sm">
+												{formatters.currency(p.totalAmount)}
+											</span>
+											<Badge className={preOrderStatusBadge(p.status)}>
+												{preOrderStatusLabel(p.status)}
+											</Badge>
+										</div>
+									</li>
+								))}
 							</ul>
 						)}
 					</CardContent>

@@ -2,7 +2,7 @@
 
 import { waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@/test/react";
+import { fireEvent, render, screen } from "@/test/react";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -132,5 +132,74 @@ describe("PreOrderDetailView", () => {
 		expect(
 			screen.queryByRole("button", { name: "Confirmar pedido" }),
 		).toBeNull();
+	});
+
+	function stubConflictThenCancelled() {
+		const base = {
+			id: "po-abcdef12",
+			totalAmount: 100,
+			createdAt: "2026-12-01T10:00:00.000Z",
+			client: { id: "c1", name: "Loja" },
+			supplier: { id: "s1", name: "Fornecedor X" },
+			representative: { id: "r1", name: "Agência Y" },
+			clientUploadId: "up-1",
+			itemCount: 1,
+			totalQuantity: 1,
+			items: [
+				{
+					id: "i1",
+					name: "Produto A",
+					quantity: 1,
+					price: 100,
+					totalPrice: 100,
+					status: "PENDING",
+				},
+			],
+		};
+		let gets = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_url: unknown, init?: { method?: string }) => {
+				if (init?.method === "POST") {
+					return Response.json(
+						{ error: "Pedido já respondido" },
+						{ status: 409 },
+					);
+				}
+				gets += 1;
+				const status = gets === 1 ? "ACTIVE" : "CANCELLED";
+				return Response.json({ preOrder: { ...base, status } });
+			}),
+		);
+	}
+
+	it("recarrega o pedido após conflito (409) ao responder", async () => {
+		stubConflictThenCancelled();
+		render(<PreOrderDetailView preOrderId="po-1" backHref="/x" canRespond />);
+		fireEvent.click(await screen.findByRole("radio", { name: /Recusar/i }));
+		fireEvent.change(await screen.findByLabelText(/Motivo da recusa/), {
+			target: { value: "x" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Recusar pedido" }));
+		await waitFor(() =>
+			expect(screen.queryAllByText("Em análise")).toHaveLength(0),
+		);
+		expect(screen.queryByLabelText(/Motivo da recusa/)).toBeNull();
+	});
+
+	it("recarrega o pedido após conflito (409) ao cancelar", async () => {
+		stubConflictThenCancelled();
+		render(<PreOrderDetailView preOrderId="po-1" backHref="/x" canCancel />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Cancelar pedido" }),
+		);
+		await screen.findByLabelText(/Motivo/);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Confirmar cancelamento" }),
+		);
+		await waitFor(() =>
+			expect(screen.queryAllByText("Em análise")).toHaveLength(0),
+		);
+		expect(screen.queryByLabelText(/Motivo/)).toBeNull();
 	});
 });

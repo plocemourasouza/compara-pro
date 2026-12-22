@@ -34,11 +34,12 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
+	bestOfferTotal,
 	bestVisibleOffer,
 	chooseOffer,
-	displayHidden,
 	initialSelection,
 	markAll,
+	mergeSelection,
 	offerSummary,
 	type RowSelection,
 	reconcileHidden,
@@ -52,6 +53,7 @@ import {
 } from "@/lib/compare-selection";
 import { formatCurrency } from "@/lib/format";
 import { calcTotalSavings } from "@/lib/savings";
+import { MAX_NOTES } from "@/lib/validations/pre-order";
 import { ImportErrorsBanner } from "./import-errors-banner";
 import { SupplierFilterChips } from "./supplier-filter-chips";
 
@@ -161,6 +163,10 @@ export default function CompareClient({
 	const [selectedUpload, setSelectedUpload] = useState<string>(
 		initialUploadId ?? "",
 	);
+	/** Lista que está (ou está sendo) comparada: é dela o banner de erros. */
+	const [comparedUpload, setComparedUpload] = useState<string>(
+		initialUploadId ?? "",
+	);
 	const [comparison, setComparison] = useState<Comparison | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -226,6 +232,8 @@ export default function CompareClient({
 		setComparison(null);
 		setHidden(new Set());
 		setNotes("");
+		setSubmitted([]);
+		setComparedUpload(uploadId);
 		try {
 			const createResponse = await fetch("/api/comparison/create", {
 				method: "POST",
@@ -266,9 +274,13 @@ export default function CompareClient({
 		comparison?.matches ?? []
 	).map((match) => ({ ...toSelectionRow(match), match }));
 
+	/**
+	 * O teto de colunas só decide quais preços são desenhados. Vencedor, "tem
+	 * oferta", resumo, ordenação e marcações valem para todos os fornecedores que
+	 * o comprador deixou ligados nos filtros (`hidden`).
+	 */
 	const columns = visibleColumns(selectionRows, hidden);
-	/** Chip-hidden plus capped-out suppliers: what the table really displays. */
-	const shownHidden = displayHidden(selectionRows, hidden);
+	const shownIds = new Set(columns.map((column) => column.id));
 	const totalVisible = visibleColumns(
 		selectionRows,
 		hidden,
@@ -277,8 +289,11 @@ export default function CompareClient({
 
 	const changeHidden = (next: Set<string>) => {
 		setHidden(next);
+		const nextShown = new Set(
+			visibleColumns(selectionRows, next).map((column) => column.id),
+		);
 		setSelections((prev) =>
-			reconcileHidden(prev, selectionRows, displayHidden(selectionRows, next)),
+			reconcileHidden(prev, selectionRows, next, nextShown),
 		);
 	};
 
@@ -306,16 +321,16 @@ export default function CompareClient({
 				if (!matchesSearch) return false;
 			}
 			const hasOffer =
-				bestVisibleOffer(toSelectionRow(match).offers, shownHidden) !== null;
+				bestVisibleOffer(toSelectionRow(match).offers, hidden) !== null;
 			if (filterType === "MATCHED" && !hasOffer) return false;
 			if (filterType === "UNMATCHED" && hasOffer) return false;
 			return true;
 		}) || [];
 	const orderedMatches = sortNoOfferLast(
 		filteredMatches.map((match) => ({ ...toSelectionRow(match), match })),
-		shownHidden,
+		hidden,
 	).map((row) => row.match);
-	const summary = offerSummary(selectionRows, shownHidden);
+	const summary = offerSummary(selectionRows, hidden);
 	const tickedCount = selectedCount(selections);
 
 	const handleManualMatch = (clientProduct: ClientProduct) => {
@@ -338,15 +353,22 @@ export default function CompareClient({
 			);
 			if (result.success) {
 				setManualMatchDialog({ open: false });
-				// Recarrega a comparação p/ refletir o novo match na UI (e reconstrói
-				// as seleções p/ o produto recém-associado aparecer como casado).
+				// Recarrega a comparação p/ refletir o novo match na UI. As marcações,
+				// quantidades e fornecedores já escolhidos são preservados; só o
+				// produto recém-associado ganha uma seleção nova (desmarcada).
 				const res = await fetch(`/api/comparison/${comparison.id}`, {
 					credentials: "include",
 				});
 				if (res.ok) {
-					const data = await res.json();
+					const data: Comparison = await res.json();
+					const rows = data.matches.map(toSelectionRow);
+					const shown = new Set(
+						visibleColumns(rows, hidden).map((column) => column.id),
+					);
 					setComparison(data);
-					initSelections(data.matches);
+					setSelections((prev) =>
+						reconcileHidden(mergeSelection(prev, rows), rows, hidden, shown),
+					);
 				}
 			} else {
 				console.error("Manual match error:", result.error);
@@ -381,10 +403,10 @@ export default function CompareClient({
 		]
 			.filter(Boolean)
 			.join(" · ");
-		const offers = toSelectionRow(match).offers.filter((o) =>
-			columns.some((c) => c.id === o.supplierId),
+		const offers = toSelectionRow(match).offers.filter(
+			(o) => !hidden.has(o.supplierId),
 		);
-		const winner = bestVisibleOffer(offers, new Set());
+		const winner = bestVisibleOffer(offers, new Set(), shownIds);
 		return {
 			id: match.id,
 			name: product.name,
@@ -396,7 +418,7 @@ export default function CompareClient({
 			offers,
 			winnerSupplierId: winner?.supplierId,
 			selectedSupplierId: selection?.supplierId,
-			unmatched: offers.length === 0,
+			unmatched: match.supplierMatches.length === 0,
 		};
 	});
 
@@ -488,6 +510,8 @@ export default function CompareClient({
 	const totalSavings = comparison
 		? calcTotalSavings(comparison.matches, selections)
 		: 0;
+	/** Menor preço × quantidade de cada item, pelos fornecedores ligados. */
+	const bestTotal = bestOfferTotal(selectionRows, hidden, selections);
 
 	return (
 		<div className="space-y-6">
@@ -536,7 +560,7 @@ export default function CompareClient({
 				</CardContent>
 			</Card>
 
-			{initialUploadId && <ImportErrorsBanner uploadId={initialUploadId} />}
+			{comparedUpload && <ImportErrorsBanner uploadId={comparedUpload} />}
 
 			{error && (
 				<Alert variant="destructive">
@@ -615,9 +639,7 @@ export default function CompareClient({
 											Valor Total
 										</p>
 										<p className="text-2xl font-bold text-primary">
-											{comparison.bestPriceTotal
-												? formatCurrency(comparison.bestPriceTotal)
-												: "-"}
+											{bestTotal > 0 ? formatCurrency(bestTotal) : "-"}
 										</p>
 									</div>
 								</div>
@@ -731,8 +753,9 @@ export default function CompareClient({
 										setSelections((prev) =>
 											markAll(
 												orderedMatches.map(toSelectionRow),
-												shownHidden,
+												hidden,
 												prev,
+												shownIds,
 											),
 										)
 									}
@@ -771,7 +794,7 @@ export default function CompareClient({
 										const row = selectionRows.find((r) => r.id === id);
 										if (row)
 											setSelections((prev) =>
-												toggleRow(prev, row, included, shownHidden),
+												toggleRow(prev, row, included, hidden, shownIds),
 											);
 									}}
 									onQuantityChange={(id, quantity) =>
@@ -822,8 +845,10 @@ export default function CompareClient({
 								Solicitar pedido
 							</CardTitle>
 							<p className="text-sm text-muted-foreground">
-								Um pedido por fornecedor, enviado de uma vez. Os fornecedores
-								respondem e o pedido fica em análise.
+								{groups.length > 0
+									? `Serão criados ${groups.length} pedido(s), um por fornecedor.`
+									: "Será criado um pedido por fornecedor."}{" "}
+								Cada pedido fica em análise até a resposta do representante.
 							</p>
 						</CardHeader>
 						<CardContent className="space-y-4">
@@ -842,6 +867,7 @@ export default function CompareClient({
 							</div>
 							<Textarea
 								placeholder="Observações (opcional)"
+								maxLength={MAX_NOTES}
 								value={notes}
 								onChange={(e) => setNotes(e.target.value)}
 							/>

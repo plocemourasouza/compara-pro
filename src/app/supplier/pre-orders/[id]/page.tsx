@@ -22,7 +22,7 @@ export default async function SupplierPreOrderDetailPage({
 	return (
 		<PreOrderDetailView
 			preOrderId={id}
-			canRespond
+			canRespond={user.area === "REPRESENTATIVE"}
 			backHref="/supplier/pre-orders"
 		/>
 	);

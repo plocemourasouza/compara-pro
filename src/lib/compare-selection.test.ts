@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+	bestOfferTotal,
 	bestVisibleOffer,
 	chooseOffer,
-	displayHidden,
 	initialSelection,
 	markAll,
+	mergeSelection,
 	offerSummary,
 	reconcileHidden,
 	type SelectionRow,
@@ -61,6 +62,32 @@ describe("bestVisibleOffer", () => {
 	it("returns null when every supplier is hidden or there are no offers", () => {
 		expect(bestVisibleOffer(r1.offers, new Set(["sA", "sB", "sC"]))).toBeNull();
 		expect(bestVisibleOffer(r3.offers, none)).toBeNull();
+	});
+
+	it("breaks a tie in favour of a drawn column before the alphabetical rule", () => {
+		const tie = row("t", [
+			["sD", "Delta", 3],
+			["sG", "Gama", 3],
+			["sZ", "Zulu", 3],
+		]);
+		expect(bestVisibleOffer(tie.offers, none)?.supplierId).toBe("sD");
+		expect(
+			bestVisibleOffer(tie.offers, none, new Set(["sG"]))?.supplierId,
+		).toBe("sG");
+		// Two drawn columns tied: alphabetical among them.
+		expect(
+			bestVisibleOffer(tie.offers, none, new Set(["sZ", "sG"]))?.supplierId,
+		).toBe("sG");
+	});
+
+	it("a lower price without a drawn column still wins", () => {
+		const r = row("r", [
+			["sD", "Delta", 2],
+			["sG", "Gama", 3],
+		]);
+		expect(bestVisibleOffer(r.offers, none, new Set(["sG"]))?.supplierId).toBe(
+			"sD",
+		);
 	});
 });
 
@@ -159,6 +186,65 @@ describe("reconcileHidden", () => {
 		const sel = chooseOffer(initialSelection([r1]), "r1", "sA");
 		const out = reconcileHidden(sel, [r1], new Set(["sC"]));
 		expect(out.r1).toMatchObject({ included: true, supplierId: "sA" });
+	});
+
+	it("leaves unticked rows alone: hide -> show -> markAll ticks the best offer", () => {
+		let sel = initialSelection([r1]);
+		sel = reconcileHidden(sel, [r1], new Set(["sC"]));
+		expect(sel.r1).toMatchObject({ included: false, supplierId: "sC" });
+		sel = reconcileHidden(sel, [r1], none);
+		sel = markAll([r1], none, sel);
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+});
+
+describe("mergeSelection", () => {
+	it("keeps ticks, quantities and chosen suppliers of rows that still exist", () => {
+		let prev = chooseOffer(initialSelection([r1, r2]), "r1", "sA");
+		prev = { ...prev, r1: { included: true, supplierId: "sA", quantity: 7 } };
+		const out = mergeSelection(prev, [r1, r2]);
+		expect(out.r1).toEqual({ included: true, supplierId: "sA", quantity: 7 });
+		expect(out.r2).toEqual({ included: false, supplierId: "sA", quantity: 4 });
+	});
+
+	it("gives a newly matched row the best offer, unticked", () => {
+		const before = row("n", []);
+		const after = row("n", [
+			["sB", "Bravo", 3],
+			["sA", "Alfa", 2],
+		]);
+		const out = mergeSelection(initialSelection([before]), [after]);
+		expect(out.n).toEqual({ included: false, supplierId: "sA", quantity: 1 });
+	});
+
+	it("unticks a row whose chosen supplier no longer offers it", () => {
+		const prev = { r2: { included: true, supplierId: "sZ", quantity: 9 } };
+		const out = mergeSelection(prev, [r2]);
+		expect(out.r2).toEqual({ included: false, supplierId: "sA", quantity: 9 });
+	});
+
+	it("drops rows that left the comparison and adds new ones", () => {
+		const out = mergeSelection(initialSelection([r1]), [r2]);
+		expect(Object.keys(out)).toEqual(["r2"]);
+	});
+});
+
+describe("bestOfferTotal", () => {
+	it("sums the lowest price of each row times its quantity", () => {
+		// r1: 9 x 1, r2: 5 x 4, r3: no offer.
+		const sel = initialSelection([r1, r2, r3]);
+		expect(bestOfferTotal([r1, r2, r3], none, sel)).toBe(29);
+	});
+
+	it("follows the quantity edited on the desk and the enabled suppliers", () => {
+		const sel = {
+			...initialSelection([r1, r2]),
+			r1: { included: false, supplierId: "sC", quantity: 3 },
+		};
+		// r1: 9 x 3, r2: 5 x 4.
+		expect(bestOfferTotal([r1, r2], none, sel)).toBe(47);
+		// Without Charlie r1 goes to Bravo (10 x 3).
+		expect(bestOfferTotal([r1, r2], new Set(["sC"]), sel)).toBe(50);
 	});
 });
 
@@ -270,51 +356,69 @@ describe("visibleColumns", () => {
 	});
 });
 
-describe("displayHidden", () => {
-	it("adds capped-out suppliers so the winner is picked among displayed columns", () => {
-		const p = row("p", [
-			["sA", "Alfa", 9],
-			["sB", "Bravo", 8],
-			["sC", "Charlie", 7],
-			["sD", "Delta", 1],
-		]);
-		const only = row("o", [
-			["sD", "Delta", 1],
-			["sA", "Alfa", 2],
-		]);
-		const eff = displayHidden([p, only, only], none);
-		expect(eff.has("sD")).toBe(false);
-		expect(eff.size).toBe(1);
-		expect(bestVisibleOffer(p.offers, eff)?.supplierId).toBe("sD");
+describe("column cap does not change the row winner", () => {
+	// Alfa, Bravo, Charlie and Delta win 2 rows each: Delta is cut alphabetically.
+	const a = row("a", [
+		["sA", "Alfa", 1],
+		["sB", "Bravo", 3],
+		["sD", "Delta", 2],
+	]);
+	const b = row("b", [
+		["sB", "Bravo", 1],
+		["sC", "Charlie", 3],
+		["sD", "Delta", 2],
+	]);
+	const c = row("c", [
+		["sC", "Charlie", 1],
+		["sA", "Alfa", 3],
+		["sD", "Delta", 2],
+	]);
+	const d = row("d", [
+		["sD", "Delta", 1],
+		["sA", "Alfa", 3],
+	]);
+	const only = row("only", [["sD", "Delta", 4]]);
+	const rows = [
+		a,
+		{ ...a, id: "a2" },
+		b,
+		{ ...b, id: "b2" },
+		c,
+		{ ...c, id: "c2" },
+		d,
+		only,
+	];
+	const shown = new Set(visibleColumns(rows, none).map((col) => col.id));
+
+	it("draws 3 columns but ranks every enabled supplier", () => {
+		expect([...shown]).toEqual(["sA", "sB", "sC"]);
+		const sel = markAll(rows, none, initialSelection(rows), shown);
+		expect(sel.d).toMatchObject({ included: true, supplierId: "sD" });
+		expect(sel.only).toMatchObject({ included: true, supplierId: "sD" });
+		expect(offerSummary(rows, none)).toEqual({ withOffer: 8, withoutOffer: 0 });
 	});
 
-	it("a selection on a capped-out supplier falls back to the row winner", () => {
-		const a = row("a", [
-			["sA", "Alfa", 1],
-			["sB", "Bravo", 3],
-			["sD", "Delta", 2],
-		]);
-		const b = row("b", [
-			["sB", "Bravo", 1],
-			["sC", "Charlie", 3],
-			["sD", "Delta", 2],
-		]);
-		const c = row("c", [
-			["sC", "Charlie", 1],
-			["sA", "Alfa", 3],
-			["sD", "Delta", 2],
-		]);
-		const d = row("d", [
-			["sD", "Delta", 1],
-			["sA", "Alfa", 3],
-		]);
-		const rows = [a, b, c, d];
-		// Alfa, Bravo, Charlie, Delta win 1 each: Delta is cut alphabetically.
-		const eff = displayHidden(rows, none);
-		expect(eff.has("sD")).toBe(true);
-		let sel = chooseOffer(initialSelection([d]), "d", "sD");
-		sel = reconcileHidden(sel, [d], eff);
-		expect(sel.d?.supplierId).toBe("sA");
+	it("keeps a ticked row at the capped-out supplier when it is the row winner", () => {
+		let sel = chooseOffer(initialSelection(rows), "d", "sD");
+		sel = reconcileHidden(sel, rows, none, shown);
+		expect(sel.d).toMatchObject({ included: true, supplierId: "sD" });
+	});
+
+	it("re-points a ticked row whose supplier is neither drawn nor the winner", () => {
+		let sel = chooseOffer(initialSelection(rows), "a", "sD");
+		sel = reconcileHidden(sel, rows, none, shown);
+		expect(sel.a).toMatchObject({ included: true, supplierId: "sA" });
+	});
+
+	it("markAll drops a stored supplier that is neither drawn nor the winner", () => {
+		const stored = {
+			...initialSelection(rows),
+			a: { included: false, supplierId: "sD", quantity: 1 },
+		};
+		expect(markAll(rows, none, stored, shown).a).toMatchObject({
+			included: true,
+			supplierId: "sA",
+		});
 	});
 });
 
@@ -338,5 +442,85 @@ describe("reconcileHidden over displayed columns", () => {
 		const out = reconcileHidden(sel, [r], new Set(["sB"]));
 		expect(out.r?.supplierId).toBe("sA");
 		expect(out.r?.included).toBe(true);
+	});
+});
+
+describe("ticked rows follow the winner unless the buyer picked the supplier", () => {
+	it("markAll -> hide the winner -> show it again leaves the row at the winner", () => {
+		let sel = markAll([r1], none, initialSelection([r1]));
+		sel = reconcileHidden(sel, [r1], new Set(["sC"]));
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sB" });
+		sel = reconcileHidden(sel, [r1], none);
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+
+	it("ticking the row -> hide the winner -> show it again returns to the winner", () => {
+		let sel = toggleRow(initialSelection([r1]), r1, true, none);
+		sel = reconcileHidden(sel, [r1], new Set(["sC"]));
+		sel = reconcileHidden(sel, [r1], none);
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+
+	it("unmarkAll -> markAll after hide/show ticks the best offer again", () => {
+		let sel = markAll([r1], none, initialSelection([r1]));
+		sel = reconcileHidden(sel, [r1], new Set(["sC"]));
+		sel = reconcileHidden(sel, [r1], none);
+		sel = markAll([r1], none, unmarkAll(sel));
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+
+	it("unmarkAll while the winner is hidden does not stick to the next supplier", () => {
+		let sel = markAll([r1], none, initialSelection([r1]));
+		sel = unmarkAll(reconcileHidden(sel, [r1], new Set(["sC"])));
+		sel = markAll([r1], none, reconcileHidden(sel, [r1], none));
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+
+	it("a supplier the buyer clicked survives hiding and showing another one", () => {
+		let sel = chooseOffer(initialSelection([r1]), "r1", "sA");
+		sel = reconcileHidden(sel, [r1], new Set(["sC"]));
+		sel = reconcileHidden(sel, [r1], none);
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sA" });
+	});
+
+	it("a clicked supplier that gets hidden falls back to the winner and follows it", () => {
+		let sel = chooseOffer(initialSelection([r1]), "r1", "sA");
+		sel = reconcileHidden(sel, [r1], new Set(["sA", "sC"]));
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sB" });
+		sel = reconcileHidden(sel, [r1], none);
+		expect(sel.r1).toMatchObject({ included: true, supplierId: "sC" });
+	});
+});
+
+describe("price tie between a drawn column and a capped-out supplier", () => {
+	// Columns are Alfa, Bravo and Gama; Delta is enabled but has no column.
+	const shown = new Set(["sA", "sB", "sG"]);
+	const tie = row("tie", [
+		["sD", "Delta", 3],
+		["sG", "Gama", 3],
+		["sA", "Alfa", 4],
+	]);
+
+	it("ticking the row selects the drawn column", () => {
+		const sel = toggleRow(initialSelection([tie]), tie, true, none, shown);
+		expect(sel.tie).toMatchObject({ included: true, supplierId: "sG" });
+	});
+
+	it("markAll selects the drawn column", () => {
+		const sel = markAll([tie], none, initialSelection([tie]), shown);
+		expect(sel.tie).toMatchObject({ included: true, supplierId: "sG" });
+	});
+
+	it("reconcileHidden moves a ticked row off the capped-out supplier", () => {
+		const sel = toggleRow(initialSelection([tie]), tie, true, none);
+		expect(sel.tie?.supplierId).toBe("sD");
+		const out = reconcileHidden(sel, [tie], none, shown);
+		expect(out.tie).toMatchObject({ included: true, supplierId: "sG" });
+	});
+
+	it("keeps a clicked drawn column that ties with the capped-out supplier", () => {
+		const sel = chooseOffer(initialSelection([tie]), "tie", "sG");
+		const out = reconcileHidden(sel, [tie], none, shown);
+		expect(out.tie).toMatchObject({ included: true, supplierId: "sG" });
 	});
 });

@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@/test/react";
 import { ImportErrorsBanner } from "./import-errors-banner";
 
+/** Mesmo formato de GET /api/upload/[id]/detail: os erros vêm dentro de `upload`. */
 function mockDetail(upload: { errorRows: number }, errors: unknown[]) {
 	vi.stubGlobal(
 		"fetch",
-		vi.fn(async () => Response.json({ upload, errors })),
+		vi.fn(async () => Response.json({ upload: { ...upload, errors } })),
 	);
 }
 

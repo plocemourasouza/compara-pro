@@ -39,6 +39,7 @@ export enum ErrorCode {
 	BUSINESS_INSUFFICIENT_STOCK = "BIZ_4006",
 	BUSINESS_PRICE_MISMATCH = "BIZ_4007",
 	BUSINESS_MATCHING_FAILED = "BIZ_4008",
+	BUSINESS_UPLOAD_NOT_FOUND = "BIZ_4009",
 
 	// File Processing Errors (5000-5999)
 	FILE_UPLOAD_FAILED = "FILE_5001",
@@ -203,6 +204,17 @@ export class ErrorFactory {
 				"Empresa não encontrada",
 				404,
 				[{ field: "companyId", value: companyId }],
+				true,
+				requestId,
+			),
+
+		/** The list is missing, belongs to another company, or did not finish importing. */
+		uploadNotFound: (uploadId: string, requestId?: string) =>
+			new AppError(
+				ErrorCode.BUSINESS_UPLOAD_NOT_FOUND,
+				"Lista não encontrada ou com importação não concluída",
+				404,
+				[{ field: "uploadId", value: uploadId }],
 				true,
 				requestId,
 			),

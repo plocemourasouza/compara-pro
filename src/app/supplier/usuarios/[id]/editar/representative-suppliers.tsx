@@ -53,7 +53,10 @@ export default function RepresentativeSuppliers({ userId }: Props) {
 		if (res.ok) {
 			toast.success("Fornecedores do representante atualizados.");
 		} else {
-			toast.error("Não foi possível salvar.");
+			// 409: o servidor explica o que impede (pedidos em análise).
+			const body: { error?: string } | null =
+				res.status === 409 ? await res.json().catch(() => null) : null;
+			toast.error(body?.error ?? "Não foi possível salvar.");
 		}
 	};
 

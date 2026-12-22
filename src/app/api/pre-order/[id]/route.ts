@@ -3,6 +3,7 @@ import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { acceptedAmount } from "@/lib/services/pre-order-rules";
+import { representativeOwnsPreOrder } from "@/lib/services/pre-order-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -36,13 +37,16 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 		}
 
 		// Admin vê qualquer pedido; cliente só os da própria empresa;
-		// representante só os de fornecedores que representa.
+		// representante só os da própria agência (de fornecedores que representa).
 		if (user.area === "CLIENT" && preOrder.clientId !== user.company?.id) {
 			return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 		}
 		if (user.area === "REPRESENTATIVE") {
-			const ids = await getRepresentedSupplierIds(user);
-			if (!ids.includes(preOrder.supplierId)) {
+			const scope = {
+				representativeId: user.company?.id ?? null,
+				supplierIds: await getRepresentedSupplierIds(user),
+			};
+			if (!representativeOwnsPreOrder(scope, preOrder)) {
 				return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 			}
 		}

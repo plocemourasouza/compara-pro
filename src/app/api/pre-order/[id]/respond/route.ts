@@ -26,8 +26,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 			);
 		}
 
-		const representedIds = await getRepresentedSupplierIds(user);
-		const result = await respond(id, representedIds, parsed.data);
+		const result = await respond(
+			id,
+			{
+				representativeId: user.company?.id ?? null,
+				supplierIds: await getRepresentedSupplierIds(user),
+			},
+			parsed.data,
+		);
 		return NextResponse.json({ success: true, status: result.status });
 	} catch (error) {
 		return lifecycleErrorResponse(error, "Respond pre-order");

@@ -65,7 +65,7 @@ export function DeskPreview({ suppliers, rows }: DeskPreviewProps) {
 											key={name}
 											className={
 												best
-													? "bg-[#edf6ef] text-right font-mono font-semibold text-[#1f6041]"
+													? "bg-success/10 text-right font-mono font-semibold text-success-strong"
 													: "text-right font-mono text-muted-foreground"
 											}
 										>

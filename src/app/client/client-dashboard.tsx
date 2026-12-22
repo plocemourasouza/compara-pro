@@ -34,6 +34,10 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatCurrency, formatPct } from "@/lib/format";
+import {
+	preOrderStatusBadge,
+	preOrderStatusLabel,
+} from "@/lib/pre-order-status";
 import { formatters } from "@/lib/utils/masks";
 
 interface DashboardMetrics {
@@ -74,16 +78,6 @@ interface DashboardMetrics {
 		createdAt: string;
 	}>;
 }
-
-const PRE_ORDER_STATUS: Record<
-	string,
-	{ label: string; variant: "default" | "secondary" | "destructive" }
-> = {
-	ACTIVE: { label: "Pendente", variant: "secondary" },
-	FINALIZED: { label: "Aprovado", variant: "default" },
-	REJECTED: { label: "Rejeitado", variant: "destructive" },
-	EXPIRED: { label: "Expirado", variant: "secondary" },
-};
 
 const KPI_REFRESH_MS = 30_000;
 const INSIGHTS_REFRESH_MS = 60_000;
@@ -141,10 +135,10 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 			href: "/client/upload",
 		},
 		{
-			label: "Pedidos pendentes",
+			label: "Pedidos em análise",
 			value: metrics ? `${metrics.preOrders.pending}` : "—",
 			hint: metrics
-				? `${metrics.preOrders.approved} aprovados · ${metrics.preOrders.rejected} rejeitados`
+				? `${metrics.preOrders.approved} confirmados · ${metrics.preOrders.rejected} recusados`
 				: "",
 			icon: ShoppingCart,
 			href: "/client/pre-orders",
@@ -176,7 +170,7 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 				{
 					icon: BarChart3,
 					label: "Comparações sem pedido",
-					subtitle: "Comparações geradas que ainda não viraram pedido",
+					subtitle: "Listas comparadas que ainda não viraram pedido",
 					count: insights.attention.comparisonsNotConverted ?? 0,
 					href: "/client/compare",
 				},
@@ -323,7 +317,7 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 			) : insights ? (
 				<div className="grid grid-cols-1 gap-6 md:grid-cols-3">
 					<StatCard
-						title="Economia finalizada"
+						title="Economia confirmada"
 						icon={PiggyBank}
 						iconClassName="text-success"
 						value={
@@ -334,16 +328,16 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 						hint={`${insights.savings.itemsWithBaseline} itens com preço-base`}
 					/>
 					<StatCard
-						title="Valor finalizado"
+						title="Valor confirmado"
 						icon={CheckCircle}
 						value={formatCurrency(insights.gmv.finalizedValue)}
-						hint="Pedidos aprovados"
+						hint="Pedidos confirmados"
 					/>
 					<StatCard
-						title="Taxa de aprovação"
+						title="Taxa de confirmação"
 						icon={Percent}
 						value={formatPct(insights.gmv.approvalRatePct)}
-						hint="Finalizados / (finalizados + rejeitados)"
+						hint="Confirmados / (confirmados + recusados)"
 					/>
 				</div>
 			) : null}
@@ -365,14 +359,14 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 				<div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
 					<LeaderboardCard
 						title="Top fornecedores"
-						description="Por gasto finalizado"
+						description="Por gasto confirmado"
 						items={insights.leaderboards.topSuppliers.map((s) => ({
 							id: s.supplierId,
 							name: s.name,
 							value: s.finalizedValue,
 						}))}
 						valueFormatter={formatCurrency}
-						emptyLabel="Nenhum pedido finalizado."
+						emptyLabel="Nenhum pedido confirmado."
 					/>
 				</div>
 			)}
@@ -392,31 +386,27 @@ export default function ClientDashboard({ user }: { user: { name: string } }) {
 							</p>
 						) : (
 							<ul className="divide-y">
-								{metrics.recentPreOrders.map((p) => {
-									const s = PRE_ORDER_STATUS[p.status] ?? {
-										label: p.status,
-										variant: "secondary" as const,
-									};
-									return (
-										<li
-											key={p.id}
-											className="flex items-center justify-between py-3"
-										>
-											<div>
-												<p className="font-medium text-sm">{p.supplierName}</p>
-												<p className="text-muted-foreground text-xs">
-													{formatters.date(p.createdAt)}
-												</p>
-											</div>
-											<div className="flex items-center gap-3">
-												<span className="font-medium text-sm">
-													{formatters.currency(p.totalAmount)}
-												</span>
-												<Badge variant={s.variant}>{s.label}</Badge>
-											</div>
-										</li>
-									);
-								})}
+								{metrics.recentPreOrders.map((p) => (
+									<li
+										key={p.id}
+										className="flex items-center justify-between py-3"
+									>
+										<div>
+											<p className="font-medium text-sm">{p.supplierName}</p>
+											<p className="text-muted-foreground text-xs">
+												{formatters.date(p.createdAt)}
+											</p>
+										</div>
+										<div className="flex items-center gap-3">
+											<span className="font-medium text-sm">
+												{formatters.currency(p.totalAmount)}
+											</span>
+											<Badge className={preOrderStatusBadge(p.status)}>
+												{preOrderStatusLabel(p.status)}
+											</Badge>
+										</div>
+									</li>
+								))}
 							</ul>
 						)}
 					</CardContent>

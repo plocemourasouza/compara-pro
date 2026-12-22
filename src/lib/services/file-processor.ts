@@ -1,8 +1,8 @@
-import * as XLSX from "xlsx";
 import type { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
-import { applyMapping, buildRows, readClientRow } from "@/lib/file-mapping";
+import { applyMapping, readClientRow } from "@/lib/file-mapping";
 import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
+import { readSheetRows } from "@/lib/spreadsheet-reader";
 import { describeRowError } from "@/lib/upload-row-error";
 import {
 	type ClientRequirement,
@@ -13,7 +13,7 @@ import {
 } from "@/lib/validations/upload";
 import {
 	calculateAveragePrice as calculateAveragePriceUtil,
-	parseNumber as parseNumberUtil,
+	parseCellNumber,
 	priceChangeDirection,
 } from "./parsing-utils";
 
@@ -59,7 +59,7 @@ export class FileProcessor {
 			});
 
 			// Parse file
-			const data = await FileProcessor.parseFile(file);
+			const { rows: data, rowNumbers } = await FileProcessor.parseFile(file);
 			const totalRows = data.length;
 
 			// Update total rows
@@ -84,6 +84,7 @@ export class FileProcessor {
 				uploadType,
 				companyId,
 				columnMapping,
+				rowNumbers,
 			);
 
 			// Calculate price change indicator
@@ -152,29 +153,17 @@ export class FileProcessor {
 
 	private static async parseFile(
 		file: File,
-	): Promise<Record<string, unknown>[]> {
+	): Promise<{ rows: Record<string, unknown>[]; rowNumbers: number[] }> {
 		const buffer = await file.arrayBuffer();
 
 		try {
-			const workbook =
-				file.type === "text/csv"
-					? XLSX.read(new TextDecoder().decode(buffer), { type: "string" })
-					: XLSX.read(buffer, { type: "array" });
-
-			const sheetName = workbook.SheetNames[0];
-			const worksheet = sheetName ? workbook.Sheets[sheetName] : undefined;
-			if (!worksheet) {
+			// The one reader for an upload: the column mapping confirmed in the
+			// preview is keyed by the headers it returns.
+			const sheet = readSheetRows(buffer, file);
+			if (!sheet) {
 				throw new Error("Invalid file format or corrupted file");
 			}
-
-			// Parse as array-of-arrays and auto-detect the header row so files
-			// with a leading title/blank row are handled the same way the
-			// browser preview handles them (keeps the column mapping aligned).
-			const aoa = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
-				header: 1,
-				defval: "",
-			});
-			return buildRows(aoa).rows;
+			return { rows: sheet.rows, rowNumbers: sheet.rowNumbers };
 		} catch (_error) {
 			throw new Error("Invalid file format or corrupted file");
 		}
@@ -226,6 +215,7 @@ export class FileProcessor {
 		uploadType: "SUPPLIER_PRODUCTS" | "CLIENT_REQUIREMENTS",
 		companyId: string,
 		columnMapping?: ColumnMapping,
+		rowNumbers?: number[],
 	) {
 		const errors: ProcessingError[] = [];
 		const processedProducts: (SupplierProduct | ClientRequirement)[] = [];
@@ -236,7 +226,8 @@ export class FileProcessor {
 		for (let i = 0; i < data.length; i++) {
 			const row = data[i];
 			if (!row) continue;
-			const rowNumber = i + 2; // Excel rows start at 1, plus header
+			// Spreadsheet row of this record; without it, assume a header on row 1.
+			const rowNumber = rowNumbers?.[i] ?? i + 2;
 			let source: Record<string, unknown> = {};
 
 			try {
@@ -277,13 +268,13 @@ export class FileProcessor {
 						const normalizedRow = FileProcessor.normalizeRow(row);
 						source = normalizedRow;
 						validatedData = supplierProductSchema.parse({
-							sku: normalizedRow.sku || null,
-							code: normalizedRow.code || null,
+							sku: FileProcessor.textOrNull(normalizedRow.sku),
+							code: FileProcessor.textOrNull(normalizedRow.code),
 							name: normalizedRow.name,
 							price: FileProcessor.parseNumber(normalizedRow.price),
-							description: normalizedRow.description || null,
-							category: normalizedRow.category || null,
-							unit: normalizedRow.unit || null,
+							description: FileProcessor.textOrNull(normalizedRow.description),
+							category: FileProcessor.textOrNull(normalizedRow.category),
+							unit: FileProcessor.textOrNull(normalizedRow.unit),
 						});
 					}
 				} else {
@@ -291,12 +282,12 @@ export class FileProcessor {
 					const normalizedRow = readClientRow(row);
 					source = { ...normalizedRow, targetPrice: normalizedRow.targetprice };
 					validatedData = clientRequirementSchema.parse({
-						sku: normalizedRow.sku || null,
-						code: normalizedRow.code || null,
+						sku: FileProcessor.textOrNull(normalizedRow.sku),
+						code: FileProcessor.textOrNull(normalizedRow.code),
 						name: normalizedRow.name,
-						description: normalizedRow.description || null,
-						category: normalizedRow.category || null,
-						unit: normalizedRow.unit || null,
+						description: FileProcessor.textOrNull(normalizedRow.description),
+						category: FileProcessor.textOrNull(normalizedRow.category),
+						unit: FileProcessor.textOrNull(normalizedRow.unit),
 						targetPrice: FileProcessor.parseNumber(normalizedRow.targetprice),
 						quantity: FileProcessor.parseNumber(normalizedRow.quantity),
 					});
@@ -373,8 +364,16 @@ export class FileProcessor {
 		return normalized;
 	}
 
+	/** Empty cell → undefined. Filled but not a number → NaN, which the schema rejects. */
 	private static parseNumber(value: unknown): number | undefined {
-		return parseNumberUtil(value);
+		return parseCellNumber(value);
+	}
+
+	/** Optional text cell: a numeric cell (EAN, numeric SKU) is read as its text. */
+	private static textOrNull(value: unknown): string | null {
+		if (value === null || value === undefined) return null;
+		const text = String(value).trim();
+		return text === "" ? null : text;
 	}
 
 	private static async calculatePriceChange(

@@ -10,7 +10,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDropzone } from "react-dropzone";
-import * as XLSX from "xlsx";
+import { templateCsv } from "@/app/client/upload/template-csv";
 import {
 	ImportActivity,
 	useLiveUpload,
@@ -28,9 +28,10 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import type { HeaderMapping } from "@/lib/file-mapping";
-import { autoMapHeaders, buildRows, SUPPLIER_FIELDS } from "@/lib/file-mapping";
+import { autoMapHeaders, SUPPLIER_FIELDS } from "@/lib/file-mapping";
 import { filesFromDropEvent } from "@/lib/files-from-drop";
 import { formatImportedPrice } from "@/lib/format";
+import { readSheetRows } from "@/lib/spreadsheet-reader";
 import { cn } from "@/lib/utils";
 
 type User = {
@@ -172,21 +173,14 @@ export default function SupplierUploadClient({
 			// Yield once so the "lendo arquivo" state paints before the
 			// synchronous XLSX work briefly blocks the main thread.
 			await new Promise((resolve) => setTimeout(resolve, 0));
-			const buf = await file.arrayBuffer();
-			const wb = XLSX.read(buf, { type: "array" });
-			const firstSheetName = wb.SheetNames[0];
-			const ws =
-				firstSheetName !== undefined ? wb.Sheets[firstSheetName] : undefined;
-			if (!ws) {
+			// The same reader as the server import: the mapping confirmed here is
+			// keyed by these headers.
+			const sheet = readSheetRows(await file.arrayBuffer(), file);
+			if (!sheet) {
 				setParseError("Arquivo vazio ou sem planilhas.");
 				return;
 			}
-			const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
-				header: 1,
-				defval: "",
-			});
-			// Auto-detect the header row (skips leading title/blank rows).
-			const { headers, rows } = buildRows(aoa);
+			const { headers, rows } = sheet;
 			if (rows.length === 0) {
 				setParseError("O arquivo não contém linhas de dados.");
 				return;
@@ -264,29 +258,9 @@ export default function SupplierUploadClient({
 	// Download template
 	// ---------------------------------------------------------------------------
 	const downloadTemplate = () => {
-		const sampleData = [
-			{
-				SKU: "PROD001",
-				Código: "ABC123",
-				Nome: "Produto Exemplo",
-				Preço: "10.50",
-				Descrição: "Descrição do produto",
-				Categoria: "Categoria A",
-				Unidade: "UN",
-			},
-		];
-
-		const headers = Object.keys(sampleData[0] ?? {});
-		const csvContent = [
-			headers.join(","),
-			...sampleData.map((row) =>
-				Object.values(row)
-					.map((v) => `"${String(v).replace(/"/g, '""')}"`)
-					.join(","),
-			),
-		].join("\n");
-
-		const blob = new Blob([csvContent], { type: "text/csv" });
+		const blob = new Blob([templateCsv("SUPPLIER_PRODUCTS")], {
+			type: "text/csv;charset=utf-8",
+		});
 		const url = window.URL.createObjectURL(blob);
 		const a = document.createElement("a");
 		a.href = url;

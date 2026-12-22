@@ -73,6 +73,40 @@ describe("GET /api/pre-order/stats", () => {
 		});
 	});
 
+	it("REPRESENTATIVE: conta só os Pedidos da própria agência, não os de outra agência do mesmo fornecedor", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(
+			fakeUser("REPRESENTATIVE", "agency-1") as never,
+		);
+		prismaMock.preOrderItem.aggregate.mockResolvedValue({
+			_sum: { totalPrice: null },
+		} as never);
+		groupBy.mockResolvedValue([] as never);
+
+		await GET();
+
+		const scope = {
+			representativeId: "agency-1",
+			supplierId: { in: ["sup-1"] },
+		};
+		expect(groupBy.mock.calls[0]?.[0]?.where).toEqual(scope);
+		const itemsCall = prismaMock.preOrderItem.aggregate.mock.calls[0]?.[0];
+		expect(itemsCall?.where?.preOrder).toEqual({ ...scope, status: "PARTIAL" });
+	});
+
+	it("CLIENT e ADMIN mantêm o escopo anterior", async () => {
+		prismaMock.preOrderItem.aggregate.mockResolvedValue({
+			_sum: { totalPrice: null },
+		} as never);
+		groupBy.mockResolvedValue([] as never);
+
+		await GET();
+		expect(groupBy.mock.calls[0]?.[0]?.where).toEqual({ clientId: "client-1" });
+
+		vi.mocked(requireAuth).mockResolvedValue(fakeUser("ADMIN") as never);
+		await GET();
+		expect(groupBy.mock.calls[1]?.[0]?.where).toEqual({});
+	});
+
 	it("buckets ausentes vêm zerados", async () => {
 		prismaMock.preOrderItem.aggregate.mockResolvedValue({
 			_sum: { totalPrice: null },

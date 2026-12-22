@@ -26,6 +26,7 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { preOrderStatusLabel } from "@/lib/pre-order-status";
 
 interface User {
 	id: string;
@@ -74,6 +75,14 @@ function formatCurrency(value: number): string {
 	}).format(value);
 }
 
+// Rótulos dos grupos de Pedido, derivados do mapeamento compartilhado para
+// baterem com as listas de Pedidos. "Confirmados" inclui os Parciais.
+const PRE_ORDER_GROUP_LABEL = {
+	pending: preOrderStatusLabel("ACTIVE"),
+	approved: `${preOrderStatusLabel("FINALIZED")}s`,
+	rejected: `${preOrderStatusLabel("REJECTED")}s`,
+};
+
 const COMPANY_COLORS = ["#9fbbe0", "#1f8a65", "#245bcf"];
 const PREORDER_COLORS = ["#245bcf", "#1f8a65", "#d4574e"];
 
@@ -106,9 +115,18 @@ export function ReportsClient({ user: _user }: ReportsClientProps) {
 			["Empresas representantes", metrics.companies.representatives],
 			["Uploads (total)", metrics.uploads.total],
 			["Pedidos (total)", metrics.preOrders.total],
-			["Pedidos pendentes", metrics.preOrders.pending],
-			["Pedidos aprovados", metrics.preOrders.approved],
-			["Pedidos rejeitados", metrics.preOrders.rejected],
+			[
+				`Pedidos ${PRE_ORDER_GROUP_LABEL.pending.toLowerCase()}`,
+				metrics.preOrders.pending,
+			],
+			[
+				`Pedidos ${PRE_ORDER_GROUP_LABEL.approved.toLowerCase()}`,
+				metrics.preOrders.approved,
+			],
+			[
+				`Pedidos ${PRE_ORDER_GROUP_LABEL.rejected.toLowerCase()}`,
+				metrics.preOrders.rejected,
+			],
 			["Valor total em pedidos (R$)", metrics.preOrders.totalValue],
 		];
 		const csv = rows
@@ -134,9 +152,18 @@ export function ReportsClient({ user: _user }: ReportsClientProps) {
 		: [];
 	const preOrderData = metrics
 		? [
-				{ name: "Pendentes", value: metrics.preOrders.pending },
-				{ name: "Aprovados", value: metrics.preOrders.approved },
-				{ name: "Rejeitados", value: metrics.preOrders.rejected },
+				{
+					name: PRE_ORDER_GROUP_LABEL.pending,
+					value: metrics.preOrders.pending,
+				},
+				{
+					name: PRE_ORDER_GROUP_LABEL.approved,
+					value: metrics.preOrders.approved,
+				},
+				{
+					name: PRE_ORDER_GROUP_LABEL.rejected,
+					value: metrics.preOrders.rejected,
+				},
 			]
 		: [];
 
@@ -227,9 +254,12 @@ export function ReportsClient({ user: _user }: ReportsClientProps) {
 											{metrics.preOrders.total}
 										</p>
 										<p className="text-xs text-muted-foreground mt-1">
-											{metrics.preOrders.pending} pendentes ·{" "}
-											{metrics.preOrders.approved} aprovados ·{" "}
-											{metrics.preOrders.rejected} rejeitados
+											{metrics.preOrders.pending}{" "}
+											{PRE_ORDER_GROUP_LABEL.pending.toLowerCase()} ·{" "}
+											{metrics.preOrders.approved}{" "}
+											{PRE_ORDER_GROUP_LABEL.approved.toLowerCase()} ·{" "}
+											{metrics.preOrders.rejected}{" "}
+											{PRE_ORDER_GROUP_LABEL.rejected.toLowerCase()}
 										</p>
 									</div>
 									<div className="p-2 bg-chart-4/10 rounded-full">

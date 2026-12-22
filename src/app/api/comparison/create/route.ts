@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuthError, requireAuth } from "@/lib/auth-server";
+import { AppError } from "@/lib/errors";
 import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
 
 const createComparisonSchema = z.object({
@@ -19,7 +20,8 @@ export async function POST(request: NextRequest) {
 			);
 		}
 
-		const body = await request.json();
+		// Corpo vazio ou JSON truncado é erro do cliente: cai no 400 do schema.
+		const body: unknown = await request.json().catch(() => null);
 
 		// Validar dados de entrada
 		const validationResult = createComparisonSchema.safeParse(body);
@@ -71,8 +73,13 @@ export async function POST(request: NextRequest) {
 		}
 		console.error("Create comparison error:", error);
 
-		if (error instanceof Error) {
-			return NextResponse.json({ error: error.message }, { status: 400 });
+		// Só erro de negócio (AppError) tem mensagem escrita para o usuário.
+		// Qualquer outro (Prisma, runtime) fica no log e vira 500 genérico.
+		if (error instanceof AppError && error.statusCode < 500) {
+			return NextResponse.json(
+				{ error: error.message },
+				{ status: error.statusCode },
+			);
 		}
 
 		return NextResponse.json(

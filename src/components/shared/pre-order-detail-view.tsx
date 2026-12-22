@@ -340,11 +340,16 @@ export function PreOrderDetailView({
 								quantity: it.quantity,
 							}))}
 							onDone={refetch}
+							onFailed={refetch}
 						/>
 					)}
 
 					{showCancel && (
-						<PreOrderCancelPanel preOrderId={preOrderId} onDone={refetch} />
+						<PreOrderCancelPanel
+							preOrderId={preOrderId}
+							onDone={refetch}
+							onFailed={refetch}
+						/>
 					)}
 				</>
 			)}

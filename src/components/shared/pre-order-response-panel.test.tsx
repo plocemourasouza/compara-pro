@@ -134,4 +134,47 @@ describe("PreOrderResponsePanel", () => {
 		);
 		expect(onDone).not.toHaveBeenCalled();
 	});
+
+	it("conflito (409) recarrega o pedido via onFailed", async () => {
+		fetchMock.mockResolvedValueOnce(
+			Response.json({ error: "Pedido já respondido" }, { status: 409 }),
+		);
+		const onFailed = vi.fn();
+		render(
+			<PreOrderResponsePanel
+				preOrderId="po1"
+				items={items}
+				onDone={vi.fn()}
+				onFailed={onFailed}
+			/>,
+		);
+		mode(/recusar/i);
+		fireEvent.change(screen.getByLabelText(/Motivo da recusa/), {
+			target: { value: "x" },
+		});
+		fireEvent.click(submit(/^Recusar pedido$/));
+		await waitFor(() => expect(onFailed).toHaveBeenCalled());
+	});
+
+	it("erro 500 não recarrega o pedido (mantém o formulário)", async () => {
+		fetchMock.mockResolvedValueOnce(
+			Response.json({ error: "Falha" }, { status: 500 }),
+		);
+		const onFailed = vi.fn();
+		render(
+			<PreOrderResponsePanel
+				preOrderId="po1"
+				items={items}
+				onDone={vi.fn()}
+				onFailed={onFailed}
+			/>,
+		);
+		mode(/recusar/i);
+		fireEvent.change(screen.getByLabelText(/Motivo da recusa/), {
+			target: { value: "x" },
+		});
+		fireEvent.click(submit(/^Recusar pedido$/));
+		await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Falha"));
+		expect(onFailed).not.toHaveBeenCalled();
+	});
 });

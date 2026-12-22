@@ -32,12 +32,11 @@ export function ImportErrorsBanner({ uploadId }: ImportErrorsBannerProps) {
 				const response = await fetch(`/api/upload/${uploadId}/detail`);
 				if (!response.ok) return;
 				const body: {
-					upload?: { errorRows?: number };
-					errors?: ImportError[];
+					upload?: { errorRows?: number; errors?: ImportError[] };
 				} = await response.json();
 				if (cancelled) return;
 				setErrorRows(body.upload?.errorRows ?? 0);
-				setErrors(Array.isArray(body.errors) ? body.errors : []);
+				setErrors(Array.isArray(body.upload?.errors) ? body.upload.errors : []);
 			} catch {
 				// Sem detalhes, sem banner: a comparação segue utilizável.
 			}

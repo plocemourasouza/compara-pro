@@ -26,6 +26,17 @@ export class TransitionError extends Error {
 	}
 }
 
+/**
+ * Expected business failure while creating Pedidos. Its message is written for
+ * the buyer and is safe to return; any other error stays server-side.
+ */
+export class PreOrderCreateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PreOrderCreateError";
+	}
+}
+
 /** A Pedido can only be answered or cancelled while it is ACTIVE. */
 export function nextStatus(
 	from: PreOrderStatusValue,
