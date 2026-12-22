@@ -73,19 +73,24 @@ Grilling closed — all open questions resolved.
   rejection reason; PreOrderItem status ("Não atendido") + optional reason; PreOrderStatus gains Cancelado and
   Parcial (or equivalent). Nothing removed or retyped; existing rows stay valid. Versioned migration (runs on
   prod via Vercel build on push — ask before pushing). Do NOT store these in `notes`.
-- D-3 (2026-12-14): representative visibility unchanged (sees Pedidos of suppliers they represent) — moot under Q1'.
+- D-3 (2026-12-14, SUPERSEDED 2026-12-21): ~~representative sees Pedidos of any supplier they represent~~.
+  Now: **a Pedido is scoped to its single representative agency (`PreOrder.representativeId`) for respond, read
+  and list.** The agency must also still represent the supplier (`representativeOwnsPreOrder` in
+  /Users/paulosouza/Development/price-comparison-poc/src/lib/services/pre-order-scope.ts). Another agency that
+  represents the same supplier gets 403 and sees nothing. ADMIN and CLIENT rules unchanged.
 - D-4 (2026-12-14): comparison opens with **nothing ticked** (changes compare-client.tsx:178-182); "Marcar todos" +
   row ticks; "Solicitar pedido" button shows the selected-item count.
 - E2E specs asserting old labels / approve-without-date are updated as a requirement change (allowed).
 
-## Suggested next steps
-1. Reproduce item 1 locally (import as comprador@demo.com, see what the buyer can reach) — find the real gap.
-2. Grill the user, one question at a time: does an order with items from several suppliers become one Pedido
-   per representative? Does "confirmar" map to FINALIZED? Should the buyer get a notification with the forecast date?
-3. Spec → plan (Canvas) → approve → implement in waves.
+## Status at HEAD (supersedes the old "Suggested next steps": discovery, grilling and planning are DONE)
+The plan was implemented in bb2fb79, dcef0cd and 9cc4f1d (+ 8ec6d2a E2E updates). Do not re-run discovery.
+Superseded in plan.md: T-13 `supplier-visibility-menu.tsx` and US-02 AC1 ("at least one supplier visible") were
+replaced by the F-3 chips, which include "Nenhum". Parcial Pedidos count their accepted items as confirmed value in
+dashboards/stats (owner choice recorded at plan approval); plan.md "Risks"/"Out of scope" text saying otherwise is stale.
+The plan's Definition of Done boxes were never ticked; E2E/build/verify-cycle were not run in the 2026-12-21 pass.
 
 ## Follow-up after production test (2026-12-14)
-- F-1: "Parecer da operação" shows only when economiaEstimada > 0 (done, uncommitted: parecer-panel.tsx + test).
+- F-1: "Parecer da operação" shows only when economiaEstimada > 0 (done, committed in dcef0cd).
 - F-2: product list shows the **top-3 offers per product** in fixed columns "1º / 2º / 3º" (supplier name + price;
   1º green; click any to select) instead of one column per supplier.
 - F-3: supplier filter = always-visible strip of toggle chips (one per supplier) + "Todos"/"Nenhum", replacing the
@@ -97,3 +102,30 @@ Grilling closed — all open questions resolved.
   light-green background, "Melhor" badge**; other prices neutral. Clicking any price selects that supplier. Drop the
   1º/2º/3º columns. Fake supplier sheets for testing: docs/lista-precos-distribuidora-horizonte.xlsx,
   docs/lista-precos-atacado-vale-verde.xlsx.
+
+## 2026-12-21 review fixes (uncommitted on top of 8ec6d2a)
+Database/env setup (local and remote) is intentionally unchanged by owner decision.
+Changed:
+- Import: pt-BR number parsing (`parseCellNumber` in src/lib/services/parsing-utils.ts; "12,50" is 12.5, "1.234,56"
+  is 1234.56, "sob consulta" is empty, "1,234.56" rejects the row); raw CSV reading, separator detection, UTF-8/Windows-1252
+  decoding, shared reader src/lib/spreadsheet-reader.ts; numeric SKU/code kept as text; real spreadsheet row numbers in
+  errors; 0 imported rows is a failure on the upload screen; pt-BR CSV template (src/app/client/upload/template-csv.ts).
+- Compare: the 3-column cap only decides which cells are drawn; winner/"Melhor oferta"/filters use all enabled
+  suppliers. The "Melhor oferta" column is back (DESIGN.md palette/line 39 updated). Tie goes to a drawn column.
+  Banner reads `body.upload.errors`; manual match merges the selection; integer quantities; "Valor Total" is price x quantity.
+- Pedido backend: agency scoping (D-3 above) incl. supplier dashboard/insights and company counts; PARTIAL answer uses a
+  fixed number of statements; create-batch/comparison-create no longer leak error.message (PreOrderCreateError);
+  legacy POST /api/pre-order/create answers 410; input bounds (MAX_ITEMS 5000, bulk 100, quantity INT4, notes 2000);
+  unlinking a supplier is blocked with 409 while ACTIVE Pedidos exist.
+- Pedido UI: admin read-only detail, notifications revert on failure, panels refetch on 409, admin /admin/notifications page.
+- Insights: comparison freshness also tracks product edits and carteira changes; rep ranking by PreOrder.representativeId;
+  savings from items (target - best) x quantity; vocabulary Em análise / confirmados / recusados; new token
+  `--success-strong` for price contrast.
+- Deps: next pinned 16.5.3, prisma 7.10.1, zod 4.6.7, vitest 4.1.12; multer removed; vitest.config.ts renamed .mts.
+Still open:
+- `Comparison.bestPriceTotal` still sums unit prices without quantity (needs backfill to change meaning).
+- Dead files to delete (owner): src/components/shared/create-pre-order-dialog.tsx, the two `route.ts.bak` under
+  src/app/api/pre-order/[id]/, PreOrderModal.tsx; PreOrderService.createPreOrder has no caller.
+- What happens to carteira rows and existing Pedidos when an agency stops representing a supplier (only the 409 guard exists).
+- bulk-action is not atomic across Pedidos (each Pedido is).
+- Not run: Playwright, verify-cycle, build.

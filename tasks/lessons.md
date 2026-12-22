@@ -33,3 +33,17 @@
   seis posições visíveis, foco azul e campos de 16px no celular.
 - **Performance:** a imagem aprovada foi convertida para WebP de aproximadamente
   70 KB e é servida localmente com `next/image`.
+
+## Revisão import → pedido (2026-12-21)
+
+- **🐛 Gotcha:** SheetJS converte "12,50" em 1250 ao ler CSV sem `raw: true`. Ler como texto e
+  interpretar pt-BR em `parseCellNumber`; célula numérica real nunca passa por regra de texto.
+- **🐛 Gotcha:** o limite de 3 colunas desenhadas não pode decidir o vencedor da linha; calcular
+  vencedor, resumo e filtros sobre todos os fornecedores ligados e usar o limite só para desenhar.
+- **🐛 Gotcha:** o formato real da resposta (`body.upload.errors`) divergia do mock do teste; mocks devem
+  copiar a forma da rota real.
+- **⚡ Performance:** um UPDATE por item dentro de `$transaction` interativa estoura o prazo de 5 s;
+  usar número fixo de comandos (updateMany + um UPDATE ... FROM unnest).
+- **🔒 Security:** escopo do Pedido é a agência dona (`PreOrder.representativeId`), além do fornecedor
+  representado; nunca devolver `error.message` ao cliente (erro de negócio tipado, o resto vira 500 genérico).
+- **🧠 Context:** o banco local e o remoto ficam como estão por decisão do dono; correções não os alteram.

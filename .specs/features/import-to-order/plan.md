@@ -6,6 +6,8 @@ Triage: **COMPLEX** (additive schema + data backfill, 2 areas, new lifecycle).
 
 ---
 
+> **Note 2026-12-21:** this plan is implemented and has drifted (T-13 menu replaced by chips, Parcial counts in dashboards, agency-scoped Pedidos). See `/Users/paulosouza/Development/price-comparison-poc/.specs/features/import-to-order/HANDOFF.md` for deviations. DoD boxes below were not ticked.
+
 > **APPROVED 2026-12-14 by the user** ([A]pprove), with these resolutions of the planner's open points:
 > 1. Parcial Pedidos COUNT toward confirmed value in dashboards/stats — only the accepted items' total
 >    (items marked "Não atendido" excluded). Adjust T-14 (stats buckets) and any dashboard query that filters
