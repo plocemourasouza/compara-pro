@@ -216,8 +216,12 @@ tests/hooks/cases.tsv (CC-99..CC-105), 14 fixture files. Contracts 73/73, race t
 - Radix/cmdk in Chromium, no console errors: radio group arrows in the response panel, tabs, unit combobox, cmdk inside a dialog.
 - `bun run verify:cycle` FAILED twice while printing exit 0: the script relied on an old 4-item seed list whose product codes no
   longer exist in the local suppliers' active catalogs, picked "first upload" with no filter, and never stopped on a failed step.
-  A rewrite of scripts/verify-cycle.cjs (self-contained data, non-zero exit on failure) was in progress when this was written —
-  check `git status`/`git log` for it before assuming it landed.
+  FIXED the same day: scripts/verify-cycle.cjs is now self-contained (creates two suppliers in the demo buyer's carteira, imports
+  price lists and a buyer list through /api/upload, compares, asserts bestPriceTotal = Σ(price × quantity), creates two Pedidos via
+  create-batch, asserts another agency gets 403, confirms with a delivery forecast, asserts FINALIZED, cleans up via the E2E
+  fixture's teardown). Refuses non-local DATABASE_URL/BASE_URL; exits 1 naming the failed step. Agent-reported: two consecutive
+  runs `CICLO OK — Pedido FINALIZED` exit 0, forced failure exit 1, DB row counts identical before/after.
+  It shares the E2E fixture's markers (supplier prefix, file name `compra-pedido.csv`): do not run it while Playwright is running.
 - Build logs `Get current user error: Dynamic server usage: Route /perfil ... used cookies` (src/lib/auth-server.ts:8); not a
   build failure; not checked whether it predates this pass.
 - Not verified: the backfill migration against any real data beyond the rolled-back local dry-run; Firefox/Safari/mobile.
