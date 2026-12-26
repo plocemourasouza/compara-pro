@@ -47,3 +47,23 @@
 - **🔒 Security:** escopo do Pedido é a agência dona (`PreOrder.representativeId`), além do fornecedor
   representado; nunca devolver `error.message` ao cliente (erro de negócio tipado, o resto vira 500 genérico).
 - **🧠 Context:** o banco local e o remoto ficam como estão por decisão do dono; correções não os alteram.
+
+## Lote de pedidos e backfill de comparação (2026-12-26)
+
+- **📐 Pattern:** mudar o significado de um agregado armazenado (`Comparison.bestPriceTotal` passou de soma
+  de preços unitários para Σ preço × quantidade) exige migration de backfill idempotente que recalcula a
+  partir das linhas de origem. Testar o SQL em transação com rollback: aqui 47 de 56 comparações mudaram e a
+  segunda execução mudou 0.
+- **🐛 Gotcha:** a migration de backfill roda no build, antes de o código novo atender. Uma comparação criada
+  pelo código antigo nessa janela mantém o valor antigo; rodar o mesmo SQL de novo após o corte.
+- **⚡ Performance:** um endpoint em lote que faz um loop por linha dentro de uma transação transforma o
+  limite de linhas num limite de tempo. Trocar por operações baseadas em conjunto (uma leitura, um UPDATE
+  condicional, um UPDATE de itens) e manter a guarda de concorrência no `WHERE` do UPDATE; linhas que não
+  batem com o esperado viram 409 e a transação inteira volta.
+- **🔒 Security:** o corpo de erro nomeia uma linha (`failedPreOrderId`) só em falha de domínio (403, 409).
+  Falha de infraestrutura responde 500 genérico, sem id e sem `error.message`.
+- **🐛 Gotcha:** um fake de teste que implementa o próprio rollback prova só o fake. Afirmar que toda escrita
+  passa pelo cliente da transação e nenhuma pelo cliente global.
+- **🧠 Context:** `bun run build` roda `prisma migrate deploy` no banco remoto; para verificar o build use
+  `./node_modules/.bin/next build`. Agentes paralelos na mesma árvore de trabalho precisam de listas de
+  arquivos disjuntas e de um único dono para `node_modules`.

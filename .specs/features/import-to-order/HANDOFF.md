@@ -129,3 +129,96 @@ Still open:
 - What happens to carteira rows and existing Pedidos when an agency stops representing a supplier (only the 409 guard exists).
 - bulk-action is not atomic across Pedidos (each Pedido is).
 - Not run: Playwright, verify-cycle, build.
+
+## 2026-12-26 — pending-items pass (committed locally on main, NOT pushed)
+
+Reader has zero context. Working tree on `main` holds uncommitted work from parallel agents.
+Everything below marked "agent-reported" was NOT re-verified by the orchestrator: check the diff and re-run before trusting.
+
+### Done in the working tree
+- T1 dead code (agent-reported: tsc clean, 63/63 neighbouring tests): `git rm` of create-pre-order-dialog.tsx, PreOrderModal.tsx,
+  two `route.ts.bak`, `pre-orders-client.tsx.backup`; `PreOrderService.createPreOrder` removed.
+  Legacy `POST /api/pre-order/create` stays and answers 410.
+- T1 leftovers (2026-12-26): `createPreOrderSchema`/`CreatePreOrderData` and their tests removed from src/lib/validations/pre-order.ts
+  (no prod caller); stale `createPreOrder` mock in src/app/api/pre-order/create/route.test.ts and stale comments in create/route.ts
+  and e2e/pre-orders-standard.spec.ts removed.
+- T2 `bestPriceTotal` = Σ(bestPrice × quantity; quantity missing/≤0 counts as 1) (agent-reported: 262/262, tsc clean):
+  optimized-product-matcher.ts (+ optimized-product-matcher.totals.test.ts), parecer-facts.ts (economiaEstimada quantity-weighted),
+  parecer-service.ts (+2 tests). No existing expectation changed.
+  Migration `prisma/migrations/20261226120000_backfill_comparison_best_price_total/` CREATED, NEVER APPLIED. Local dry-run in a
+  rolled-back transaction: 47 of 56 comparisons change; second run changes 0.
+  **Pushing `main` applies it to remote Supabase (Vercel build runs `prisma migrate deploy`) — needs the owner's explicit OK.**
+  Found, not fixed: src/lib/actions/matching.ts (manual match) never recalculates `bestPriceTotal`/matched counts and does not
+  update `bestPrice` when a match already exists → stored total goes stale, parecer percentage can drift.
+- T3 bulk-action all-or-nothing (agent-reported: 129/129 pre-order tests): route.ts now calls `respondMany` in
+  src/lib/services/pre-order-lifecycle.ts — ONE interactive transaction for the batch, ids processed in sorted order, buyers
+  notified only after commit; errors carry `failedPreOrderId` (403 other agency/unknown id, 409 no longer under review, 500).
+  `respond` was split into read+validate / write / notify (behaviour meant to be unchanged — REVIEW this refactor, it is wider
+  than the one function asked for). route.test.ts rewritten against an in-memory fake that restores state on throw.
+  No caller of bulk-action exists in src or e2e.
+  Open (see the bulk-action bullets below): no rollback or concurrency test against real Postgres; batch timing not measured
+  on the Supabase pooler or against the Vercel function limit.
+- Integration check by the orchestrator, all three diffs together (2026-12-26): `bun run typecheck` exit 0;
+  `./node_modules/.bin/vitest run` 86 files / 821 tests passed; `bun run lint` 0 errors, 1 warning.
+- Bulk-action rewritten set-based (`respondMany`, `POST /api/pre-order/bulk-action`), replacing the per-Pedido loop. All-or-nothing in
+  one interactive transaction: one read, one conditional status update (only Pedidos still "em análise"; fewer rows than expected → 409),
+  one item update on confirm. Round trips no longer grow with batch size (before: ~6-7 statements per Pedido). Accepts only confirm or
+  reject; partial answers stay per-Pedido.
+- Bulk-action response contract: 200 `{ message, updatedCount }`; 403 `{ error, failedPreOrderId }` for another agency's or unknown Pedido;
+  409 `{ error, failedPreOrderId }` when a Pedido is no longer under review; 500 `{ error }` with no id for infrastructure errors.
+  403 wins over 409. Buyers are notified only after commit. No UI or E2E caller exists.
+- Bulk-action open: no real-database rollback or concurrency test. A single set-based UPDATE does not guarantee row-lock order, so two
+  overlapping batches could deadlock (Postgres aborts one → full rollback, generic 500, retry works). Notifications after commit are
+  still one per Pedido, so a very large batch could commit and still hit a serverless time limit before responding.
+- Parecer ranking: the top-5 opportunities are ranked by quantity-weighted saving, the same rule as `economiaEstimada`.
+- Dependencies: react/react-dom 19.2.7 → 19.3.1; @types/react 19.3.4; @types/react-dom 19.3.0; 26 `@radix-ui/*` packages to their latest
+  minors (published 2026-12-25, under a day before the upgrade). No source change needed.
+- Unit suite after all changes above (last agent run): 86 files / 824 tests passing; typecheck clean. Supersedes the 821 figure above.
+
+### Agency stops representing a supplier — findings (read-only map, agent-reported, file:line in code)
+Today the unlink hard-deletes the `RepresentativeSupplier` row and nothing else. Guard: only `status: "ACTIVE"` Pedidos block (409).
+- Carteira (`SupplierClient`) rows survive, still naming the old agency (`representativeCompanyId`).
+- Buyer matching still offers that supplier's products (matching looks only at the carteira): optimized-product-matcher.ts:389-401.
+- Submitting an order then throws "Fornecedor sem representante ativo" INSIDE the transaction → the WHOLE batch is lost,
+  including other suppliers' orders: pre-order-service.ts:109-125.
+- The agency loses its own history: past Pedidos of that supplier vanish from list/stats and open as 403
+  (scope uses current links): pre-order-scope.ts:18-43. Buyer and admin still see them. Admin ranking (by representativeId)
+  and admin companies screen then disagree.
+- Agency cannot undo: re-adding returns 409 "Fornecedor já cadastrado" (representative/suppliers/route.ts:164-181); only admin relinks.
+- A second agency is blocked by the stale carteira rows (supplier/clients/route.ts:223-236); it can delete them as a workaround.
+- Suspected race: guard count and delete are not in one transaction.
+- Confirm dialog only says products are kept (fornecedor-detail-client.tsx:87-91).
+Policy options for the owner (not decided):
+- A. Keep history, stop new business — old agency still reads its past Pedidos; its buyers stop getting that supplier's offers.
+  Size M, no schema change. Closest to current code. Risk: loosened reads must not loosen respond rights or leak across agencies.
+- B. Also remove carteira rows on unlink — size S (M with history reads). Irreversible; relinking does not restore clients.
+- C. End-date the link (`endedAt`) — size L, schema change + migration; clean reactivation.
+
+### Not started
+- Full gate: `bun run typecheck`, `bun run lint`, `bun run test`, Playwright (`BASE_URL=http://localhost:3150 --workers=1`,
+  `DATABASE_URL` from `.env.local`, dev server on 3150 was DOWN), `bun run verify:cycle`,
+  `./node_modules/.bin/next build` (NOT `bun run build`: it runs `prisma migrate deploy` and `DIRECT_URL` in `.env` is remote).
+- push (main + dev).
+- Owner decisions: push (= prod deploy + backfill; after cutover rerun the backfill SQL once, because the migration runs before the new
+  code serves and a comparison created by old code in that window keeps the old value); unlink policy A/B/C; fix manual-match staleness now or later;
+  commit or gitignore docs/lista-precos-{comprador,representante}.xlsx.
+
+### Outside this repo
+route-guard hook fix sits UNCOMMITTED in /Users/paulosouza/Development/osforge (branch intake/pacote-02): hooks/route-guard.py,
+tests/hooks/cases.tsv (CC-99..CC-105), 14 fixture files. Contracts 73/73, race test 5/5. Not deployed.
+
+### Gate on the final tree (2026-12-26, run by a QA agent against the LOCAL database, localhost:5435)
+- `bun run typecheck` exit 0 · `bun run lint` 0 errors, 1 warning (`<img>` in the brand lockup) · `vitest run` 86 files / 824 tests ·
+  `./node_modules/.bin/next build` exit 0, 45/45 pages · Playwright `--workers=1` 60/60.
+- Authenticated manual checks: new comparison over a 500-item list → API, DB and history agree on `bestPriceTotal` 295087.77
+  (unit-price sum would be 13169.06). bulk-action: valid id + bogus id → 403 naming the bogus id, valid Pedido unchanged;
+  buyer/admin 403; anonymous 401; two valid → 200 both FINALIZED; one ACTIVE + one finalized → 409, ACTIVE one unchanged.
+- Radix/cmdk in Chromium, no console errors: radio group arrows in the response panel, tabs, unit combobox, cmdk inside a dialog.
+- `bun run verify:cycle` FAILED twice while printing exit 0: the script relied on an old 4-item seed list whose product codes no
+  longer exist in the local suppliers' active catalogs, picked "first upload" with no filter, and never stopped on a failed step.
+  A rewrite of scripts/verify-cycle.cjs (self-contained data, non-zero exit on failure) was in progress when this was written —
+  check `git status`/`git log` for it before assuming it landed.
+- Build logs `Get current user error: Dynamic server usage: Route /perfil ... used cookies` (src/lib/auth-server.ts:8); not a
+  build failure; not checked whether it predates this pass.
+- Not verified: the backfill migration against any real data beyond the rolled-back local dry-run; Firefox/Safari/mobile.
+- Local comparisons created before this pass still hold unit-price totals because the backfill is unapplied.
