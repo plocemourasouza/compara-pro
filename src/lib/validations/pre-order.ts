@@ -30,18 +30,6 @@ const quantities = z
 	.refine((map) => Object.keys(map).length <= MAX_ITEMS, "Dados inválidos");
 const buyerNotes = z.string().max(MAX_NOTES, NOTES_TOO_LONG);
 
-// Pre-order creation schema
-export const createPreOrderSchema = z.object({
-	comparisonId: z
-		.string()
-		.min(1, "Comparison ID é obrigatório")
-		.max(MAX_ID_LENGTH),
-	supplierId: z.string().min(1, "Supplier ID é obrigatório").max(MAX_ID_LENGTH),
-	selectedMatches: itemIds.min(1, "Pelo menos um produto deve ser selecionado"),
-	notes: buyerNotes.optional(),
-	quantities: quantities.optional(),
-});
-
 // Pre-order response schema
 export const preOrderResponseSchema = z.object({
 	action: z.enum(["APPROVE", "REJECT"]),
@@ -110,7 +98,6 @@ export const createPreOrderBatchSchema = z
 	});
 
 export type CreatePreOrderBatchData = z.infer<typeof createPreOrderBatchSchema>;
-export type CreatePreOrderData = z.infer<typeof createPreOrderSchema>;
 export type PreOrderResponseData = z.infer<typeof preOrderResponseSchema>;
 export type PreOrderItemData = z.infer<typeof preOrderItemSchema>;
 

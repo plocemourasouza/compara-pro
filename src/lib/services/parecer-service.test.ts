@@ -45,7 +45,7 @@ const totals = {
 };
 
 describe("computeParecerFacts", () => {
-	it("orders opportunities by unit savings (desc)", () => {
+	it("orders opportunities by savings (desc); no quantity counts 1", () => {
 		const f = computeParecerFacts(matches, totals);
 		// savings: Papel 1.5, Caneta 0.3, Parafuso 0.05
 		expect(f.oportunidades.map((o) => o.produto)).toEqual([
@@ -84,6 +84,64 @@ describe("computeParecerFacts", () => {
 		expect(f.oportunidades).toHaveLength(0);
 		expect(f.totais.economiaEstimada).toBe(0);
 		expect(f.totais.fornecedorMaisVantajoso).toBeNull();
+	});
+});
+
+describe("computeParecerFacts com quantidade", () => {
+	const offers = [
+		{ price: 8, supplierCompany: { name: "Beta" } },
+		{ price: 10, supplierCompany: { name: "Alfa" } },
+	];
+
+	it("economia estimada é a diferença unitária × quantidade, na mesma base do total", () => {
+		const f = computeParecerFacts(
+			[
+				{
+					clientProduct: { name: "Papel A4", quantity: 50 },
+					bestPrice: 8,
+					supplierMatches: offers,
+				},
+			],
+			{ ...totals, bestPriceTotal: 400 },
+		);
+
+		expect(f.totais.economiaEstimada).toBe(100);
+		expect(f.totais.economiaPercentual).toBe(20);
+		expect(f.oportunidades[0]?.economiaUnitaria).toBe(2);
+	});
+
+	it("ranqueia as oportunidades por economia × quantidade, não pela unitária", () => {
+		const item = (name: string, quantity: number, alternativa: number) => ({
+			clientProduct: { name, quantity },
+			bestPrice: 8,
+			supplierMatches: [
+				{ price: 8, supplierCompany: { name: "Beta" } },
+				{ price: alternativa, supplierCompany: { name: "Alfa" } },
+			],
+		});
+		const f = computeParecerFacts(
+			[item("Unitário alto", 1, 58), item("Volume", 500, 10)],
+			{ ...totals, bestPriceTotal: 4008 },
+		);
+
+		expect(f.oportunidades.map((o) => o.produto)).toEqual([
+			"Volume",
+			"Unitário alto",
+		]);
+		expect(f.oportunidades[0]?.economiaUnitaria).toBe(2);
+	});
+
+	it("quantidade ausente ou zero conta 1", () => {
+		const f = computeParecerFacts(
+			[null, 0].map((quantity) => ({
+				clientProduct: { name: "Item", quantity },
+				bestPrice: 8,
+				supplierMatches: offers,
+			})),
+			{ ...totals, bestPriceTotal: 16 },
+		);
+
+		expect(f.totais.economiaEstimada).toBe(4);
 	});
 });
 

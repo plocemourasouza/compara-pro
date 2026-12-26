@@ -11,6 +11,8 @@ vi.mock("./pre-order-service", () => ({
 
 const {
 	respond,
+	respondMany,
+	failedPreOrderId,
 	cancel,
 	assertRespondable,
 	ForbiddenError,
@@ -388,6 +390,99 @@ describe("cancel", () => {
 		await expect(cancel("po-1", "client-1")).rejects.toBeInstanceOf(
 			TransitionError,
 		);
+		expect(notifyCompany).not.toHaveBeenCalled();
+	});
+});
+
+describe("respondMany", () => {
+	const orders = (ids: string[]) =>
+		ids.map((id) => ({ ...PO, id, clientId: `client-${id}` }));
+
+	function arrangeBatch(rows: ReturnType<typeof orders>, updated = rows) {
+		arrange();
+		prismaMock.preOrder.findMany.mockResolvedValue(rows as never);
+		prismaMock.preOrder.updateManyAndReturn.mockResolvedValue(
+			updated.map(({ id }) => ({ id })) as never,
+		);
+	}
+
+	const CONFIRM = {
+		action: "CONFIRM",
+		deliveryForecast: "2026-12-20",
+	} as const;
+
+	it("CONFIRM: one read and two set-based writes for 100 Pedidos", async () => {
+		const ids = Array.from({ length: 100 }, (_, i) => `po-${100 + i}`);
+		arrangeBatch(orders(ids));
+
+		await respondMany(ids, OWNER, CONFIRM);
+
+		expect(prismaMock.preOrder.findMany).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrder.findUnique).not.toHaveBeenCalled();
+		expect(prismaMock.preOrder.updateManyAndReturn).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrder.updateMany).not.toHaveBeenCalled();
+		expect(
+			prismaMock.preOrder.updateManyAndReturn.mock.calls[0]?.[0]?.where,
+		).toEqual({ id: { in: ids }, status: "ACTIVE" });
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrderItem.updateMany).toHaveBeenCalledWith({
+			where: { preOrderId: { in: ids }, deletedAt: null },
+			data: { status: "ACCEPTED" },
+		});
+		expect(notifyCompany).toHaveBeenCalledTimes(100);
+	});
+
+	it("REJECT: one status write, items untouched", async () => {
+		arrangeBatch(orders(["a", "b"]));
+
+		await respondMany(["a", "b"], OWNER, { action: "REJECT", reason: "x" });
+
+		expect(prismaMock.preOrder.updateManyAndReturn).toHaveBeenCalledTimes(1);
+		expect(prismaMock.preOrderItem.updateMany).not.toHaveBeenCalled();
+	});
+
+	it("lost race: fewer rows updated -> TransitionError naming the missing Pedido", async () => {
+		const rows = orders(["a", "b", "c"]);
+		arrangeBatch(rows, orders(["a", "c"]));
+
+		const error = await respondMany(["a", "b", "c"], OWNER, CONFIRM).catch(
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(TransitionError);
+		expect(failedPreOrderId(error)).toBe("b");
+		expect(prismaMock.preOrderItem.updateMany).not.toHaveBeenCalled();
+		expect(notifyCompany).not.toHaveBeenCalled();
+	});
+
+	it("403 wins over 409 whatever the order of the ids", async () => {
+		arrangeBatch(
+			orders(["a", "b"]).map((order) =>
+				order.id === "a"
+					? { ...order, status: "CANCELLED" }
+					: { ...order, representativeId: "rep-2" },
+			),
+		);
+
+		const error = await respondMany(["a", "b"], OWNER, CONFIRM).catch(
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(ForbiddenError);
+		expect(failedPreOrderId(error)).toBe("b");
+		expect(prismaMock.preOrder.updateManyAndReturn).not.toHaveBeenCalled();
+	});
+
+	it("an infrastructure error names no Pedido", async () => {
+		arrangeBatch(orders(["a", "b"]));
+		prismaMock.preOrderItem.updateMany.mockRejectedValue(new Error("P2028"));
+
+		const error = await respondMany(["a", "b"], OWNER, CONFIRM).catch(
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(Error);
+		expect(failedPreOrderId(error)).toBeUndefined();
 		expect(notifyCompany).not.toHaveBeenCalled();
 	});
 });

@@ -28,7 +28,7 @@ export interface ParecerFacts {
 
 /** Shape (subset of the Prisma query) the deterministic engine consumes. */
 export interface ParecerMatchInput {
-	clientProduct: { name: string };
+	clientProduct: { name: string; quantity?: number | null };
 	bestPrice: number | null;
 	supplierMatches: { price: number; supplierCompany: { name: string } }[];
 }
@@ -52,7 +52,7 @@ export function computeParecerFacts(
 	matches: ParecerMatchInput[],
 	totals: ParecerTotalsInput,
 ): ParecerFacts {
-	const oportunidades: ParecerOportunidade[] = [];
+	const ranked: { oportunidade: ParecerOportunidade; economia: number }[] = [];
 	let economiaEstimada = 0;
 	const bestSupplierWins = new Map<string, number>();
 
@@ -74,21 +74,29 @@ export function computeParecerFacts(
 		);
 
 		const economiaUnitaria = maxAlt - best;
-		economiaEstimada += economiaUnitaria;
+		// Mesma base do total (bestPriceTotal): preço × quantidade pedida.
+		const { quantity } = match.clientProduct;
+		const economia =
+			economiaUnitaria * (quantity && quantity > 0 ? quantity : 1);
+		economiaEstimada += economia;
 
 		if (economiaUnitaria > 0) {
-			oportunidades.push({
-				produto: match.clientProduct.name,
-				fornecedorRecomendado: fornecedor,
-				precoRecomendado: best,
-				precoAlternativaMax: maxAlt,
-				economiaUnitaria,
-				economiaPercentual: maxAlt > 0 ? (economiaUnitaria / maxAlt) * 100 : 0,
+			ranked.push({
+				economia,
+				oportunidade: {
+					produto: match.clientProduct.name,
+					fornecedorRecomendado: fornecedor,
+					precoRecomendado: best,
+					precoAlternativaMax: maxAlt,
+					economiaUnitaria,
+					economiaPercentual:
+						maxAlt > 0 ? (economiaUnitaria / maxAlt) * 100 : 0,
+				},
 			});
 		}
 	}
 
-	oportunidades.sort((a, b) => b.economiaUnitaria - a.economiaUnitaria);
+	ranked.sort((a, b) => b.economia - a.economia);
 
 	let fornecedorMaisVantajoso: ParecerTotais["fornecedorMaisVantajoso"] = null;
 	for (const [nome, itens] of bestSupplierWins) {
@@ -112,7 +120,8 @@ export function computeParecerFacts(
 		fornecedorMaisVantajoso,
 	};
 
-	return { oportunidades: oportunidades.slice(0, 5), totais };
+	const oportunidades = ranked.slice(0, 5).map((r) => r.oportunidade);
+	return { oportunidades, totais };
 }
 
 /** Deterministic narrative used when no AI is configured or the LLM call fails. */

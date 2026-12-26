@@ -2,9 +2,14 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { requireAuth } from "@/lib/auth-server";
 import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
-import { assertRespondable, respond } from "@/lib/services/pre-order-lifecycle";
+import {
+	assertRespondable,
+	failedPreOrderId,
+	respondMany,
+} from "@/lib/services/pre-order-lifecycle";
 import { bulkActionSchema } from "@/lib/validations/pre-order";
 
+// Tudo ou nada: se um Pedido falha, nenhum muda e `failedPreOrderId` diz qual.
 // Mantido por compatibilidade: delega ao lifecycle (que valida escopo, aplica
 // a transição ACTIVE→… e notifica o comprador). APPROVE exige previsão de entrega.
 export async function POST(request: NextRequest) {
@@ -32,20 +37,17 @@ export async function POST(request: NextRequest) {
 		const uniqueIds = [...new Set(preOrderIds)];
 		await assertRespondable(uniqueIds, scope);
 
-		let updatedCount = 0;
-		for (const id of uniqueIds) {
-			await respond(
-				id,
-				scope,
-				action === "APPROVE"
-					? {
-							action: "CONFIRM",
-							deliveryForecast: deliveryForecast as string,
-						}
-					: { action: "REJECT", reason: (notes as string).trim() },
-			);
-			updatedCount += 1;
-		}
+		await respondMany(
+			uniqueIds,
+			scope,
+			action === "APPROVE"
+				? {
+						action: "CONFIRM",
+						deliveryForecast: deliveryForecast as string,
+					}
+				: { action: "REJECT", reason: (notes as string).trim() },
+		);
+		const updatedCount = uniqueIds.length;
 
 		const verb = action === "APPROVE" ? "confirmado" : "recusado";
 		return NextResponse.json({
@@ -53,6 +55,13 @@ export async function POST(request: NextRequest) {
 			updatedCount,
 		});
 	} catch (error) {
-		return lifecycleErrorResponse(error, "Bulk action");
+		const response = lifecycleErrorResponse(error, "Bulk action");
+		const failedId = failedPreOrderId(error);
+		if (!failedId) return response;
+		const body: { error: string } = await response.json();
+		return NextResponse.json(
+			{ ...body, failedPreOrderId: failedId },
+			{ status: response.status },
+		);
 	}
 }

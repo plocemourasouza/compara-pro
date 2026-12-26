@@ -16,11 +16,6 @@ vi.mock("@/lib/services/pre-order-lifecycle", () => ({
 	InvalidResponseError: class InvalidResponseError extends Error {},
 }));
 
-const createPreOrder = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/services/pre-order-service", () => ({
-	PreOrderService: { createPreOrder },
-}));
-
 const { requireAuth, AuthError } = await import("@/lib/auth-server");
 const { POST } = await import("./route");
 
@@ -36,11 +31,6 @@ describe("POST /api/pre-order/create (legada)", () => {
 		vi.mocked(requireAuth).mockResolvedValue(
 			fakeUser("CLIENT", "client-1") as never,
 		);
-		createPreOrder.mockRejectedValue(
-			new Error(
-				"Foreign key constraint violated: pre_order_items_productId_fkey",
-			),
-		);
 	});
 
 	it("410 com mensagem genérica, sem gravar nada nem vazar erro interno", async () => {
@@ -52,7 +42,6 @@ describe("POST /api/pre-order/create (legada)", () => {
 			error: "Recurso indisponível. Crie o pedido pela tela de comparação.",
 		});
 		expect(JSON.stringify(json)).not.toContain("constraint");
-		expect(createPreOrder).not.toHaveBeenCalled();
 	});
 
 	it("continua exigindo autenticação de comprador", async () => {

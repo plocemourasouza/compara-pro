@@ -16,8 +16,7 @@ async function filterInReview(page: Page) {
 // O detalhe deixou de ser uma modal (commit 3bd4d15, "Listas de Preço..."):
 // a linha agora navega (router.push) para uma rota dedicada
 // `/{area}/pre-orders/{id}` renderizada por PreOrderDetailView — não há mais
-// getByRole('dialog'). O arquivo `pre-orders-client.tsx.backup` no repo é o
-// vestígio da versão anterior em modal.
+// getByRole('dialog').
 //
 // Requisito novo (import-to-order): status "Pendente" → "Em análise" e
 // "Aprovar/Rejeitar" → painel de resposta com previsão de entrega.

@@ -58,7 +58,7 @@ export class ParecerService {
 			include: {
 				matches: {
 					include: {
-						clientProduct: { select: { name: true } },
+						clientProduct: { select: { name: true, quantity: true } },
 						supplierMatches: {
 							include: { supplierCompany: { select: { name: true } } },
 						},

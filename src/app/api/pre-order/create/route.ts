@@ -3,7 +3,7 @@ import { requireAuth } from "@/lib/auth-server";
 import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
 
 // Rota legada, sem chamador: os Pedidos são criados por
-// POST /api/pre-order/create-batch. O serviço antigo (createPreOrder) gravava
+// POST /api/pre-order/create-batch. O serviço antigo gravava
 // itens com productId vazio, então a rota responde 410 sem tocar no banco.
 export async function POST() {
 	try {

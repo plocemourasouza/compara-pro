@@ -254,10 +254,13 @@ export class OptimizedProductMatcher {
 				(m) => m.matchType !== "NONE",
 			).length;
 			const unmatchedProducts = totalProducts - matchedProducts;
-			const bestPriceTotal = matches
-				.filter((m) => m.bestPrice)
-				// biome-ignore lint/style/noNonNullAssertion: bestPrice is guaranteed by the filter above
-				.reduce((sum, m) => sum + m.bestPrice!, 0);
+			// Melhor preço × quantidade pedida; sem quantidade positiva conta 1
+			// (mesma regra do "Valor Total" da tela de comparação).
+			const bestPriceTotal = matches.reduce((sum, m) => {
+				const { quantity } = m.clientProduct;
+				const units = quantity && quantity > 0 ? quantity : 1;
+				return sum + (m.bestPrice ?? 0) * units;
+			}, 0);
 
 			// 5. Create comparison in transaction
 			const dbTransactionStart = performance.now();

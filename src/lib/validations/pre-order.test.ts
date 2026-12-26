@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	cancelPreOrderSchema,
 	createPreOrderBatchSchema,
-	createPreOrderSchema,
 	MAX_BULK_PRE_ORDERS,
 	MAX_ID_LENGTH,
 	MAX_ITEMS,
@@ -251,55 +250,6 @@ describe("createPreOrderBatchSchema", () => {
 						selectedMatches: ["m".repeat(MAX_ID_LENGTH + 1)],
 					},
 				],
-			}).success,
-		).toBe(false);
-	});
-});
-
-describe("createPreOrderSchema", () => {
-	it("accepts a single-supplier pre-order", () => {
-		const ok = createPreOrderSchema.safeParse({
-			comparisonId: "cmp1",
-			supplierId: "sup1",
-			selectedMatches: ["m1"],
-		});
-		expect(ok.success).toBe(true);
-	});
-
-	it("rejects no selected matches", () => {
-		const bad = createPreOrderSchema.safeParse({
-			comparisonId: "cmp1",
-			supplierId: "sup1",
-			selectedMatches: [],
-		});
-		expect(bad.success).toBe(false);
-	});
-
-	it("bounds quantities (positive integers within the Postgres range) and the item count", () => {
-		const base = {
-			comparisonId: "cmp1",
-			supplierId: "sup1",
-			selectedMatches: ["m1"],
-		};
-		for (const quantity of [0, 1.5, MAX_QUANTITY + 1]) {
-			expect(
-				createPreOrderSchema.safeParse({
-					...base,
-					quantities: { m1: quantity },
-				}).success,
-			).toBe(false);
-		}
-		expect(
-			createPreOrderSchema.safeParse({ ...base, quantities: { m1: 3 } })
-				.success,
-		).toBe(true);
-		expect(
-			createPreOrderSchema.safeParse({
-				...base,
-				selectedMatches: Array.from(
-					{ length: MAX_ITEMS + 1 },
-					(_, i) => `m${i}`,
-				),
 			}).success,
 		).toBe(false);
 	});
