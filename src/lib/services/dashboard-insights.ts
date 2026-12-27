@@ -700,6 +700,10 @@ async function buildRepresentativeInsights(
 		supplierMatches: {
 			some: { supplierCompanyId: { in: ids }, isActive: true },
 		},
+		// O fornecedor pode ter compradores de outra agência.
+		...(representativeCompanyId
+			? { comparison: { clientId: { in: portfolioClientIds } } }
+			: {}),
 	};
 
 	const [

@@ -187,12 +187,18 @@ export async function POST(request: Request) {
 					{ status: 409 },
 				);
 			}
-			if (user.area === "ADMIN") {
-				company = await prisma.company.update({
-					where: { id: company.id },
-					data: companyData,
-				});
+			// Já representa: nada a gravar. Um upsert aqui recriaria o vínculo que o
+			// admin removesse depois da leitura.
+			if (user.area !== "ADMIN") {
+				return NextResponse.json(
+					{ supplier: { id: company.id, name: company.name } },
+					{ status: 201 },
+				);
 			}
+			company = await prisma.company.update({
+				where: { id: company.id },
+				data: companyData,
+			});
 		} else {
 			company = await prisma.company.create({
 				data: { ...companyData, cnpj, type: "SUPPLIER" },

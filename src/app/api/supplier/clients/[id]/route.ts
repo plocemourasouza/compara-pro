@@ -233,54 +233,76 @@ export async function PUT(
 			? masks.removeNonDigits(data.zipCode) || null
 			: null;
 
-		const updated = await prisma.company.update({
-			where: { id },
-			data: {
-				name: data.name,
-				cnpj,
-				street: data.street || null,
-				number: data.number || null,
-				neighborhood: data.neighborhood || null,
-				city: data.city || null,
-				state: data.state ? data.state.toUpperCase() : null,
-				zipCode,
-				email: respEmail,
-				phone: respPhone,
-				responsibleName: data.responsibleName,
-				responsibleEmail: respEmail,
-				responsiblePhone: respPhone,
-			},
-			select: { id: true, name: true },
-		});
-
-		// Atualiza (ou cria) o contato/usuário de login do cliente.
+		// Contato/usuário de login do cliente. Toda recusa vem antes das gravações.
 		const contact = await prisma.user.findFirst({
 			where: { companyId: id },
 			orderBy: { createdAt: "asc" },
 			select: { id: true, email: true },
 		});
-		if (contact) {
-			if (respEmail !== contact.email) {
-				const emailClash = await prisma.user.findUnique({
-					where: { email: respEmail },
-					select: { id: true },
-				});
-				if (emailClash && emailClash.id !== contact.id) {
-					return NextResponse.json(
-						{ error: "E-mail já usado por outro usuário" },
-						{ status: 409 },
-					);
-				}
+		const isAgency = user.area !== "ADMIN";
+		// Para a agência, só a caixa diferente não é troca: o login usa o e-mail
+		// como foi gravado, e ele fica como está.
+		const currentEmail = isAgency
+			? contact?.email.toLowerCase()
+			: contact?.email;
+		const emailChanged = !!contact && respEmail !== currentEmail;
+		if (emailChanged && isAgency) {
+			// Quem controla o e-mail de acesso recebe o código de ativação e entra
+			// como o comprador. A agência não o troca, com a conta ativada ou não,
+			// e a recusa é a mesma para qualquer e-mail (não revela contas).
+			return NextResponse.json(
+				{
+					error:
+						"Para trocar o e-mail de acesso do cliente, fale com o administrador.",
+				},
+				{ status: 403 },
+			);
+		}
+		if (emailChanged) {
+			const emailClash = await prisma.user.findUnique({
+				where: { email: respEmail },
+				select: { id: true },
+			});
+			if (emailClash && emailClash.id !== contact.id) {
+				return NextResponse.json(
+					{ error: "E-mail já usado por outro usuário" },
+					{ status: 409 },
+				);
 			}
-			await prisma.user.update({
-				where: { id: contact.id },
+		}
+
+		const updated = await prisma.$transaction(async (tx) => {
+			const company = await tx.company.update({
+				where: { id },
 				data: {
-					name: data.responsibleName,
+					name: data.name,
+					cnpj,
+					street: data.street || null,
+					number: data.number || null,
+					neighborhood: data.neighborhood || null,
+					city: data.city || null,
+					state: data.state ? data.state.toUpperCase() : null,
+					zipCode,
 					email: respEmail,
 					phone: respPhone,
+					responsibleName: data.responsibleName,
+					responsibleEmail: respEmail,
+					responsiblePhone: respPhone,
 				},
+				select: { id: true, name: true },
 			});
-		}
+			if (contact) {
+				await tx.user.update({
+					where: { id: contact.id },
+					data: {
+						name: data.responsibleName,
+						email: emailChanged ? respEmail : contact.email,
+						phone: respPhone,
+					},
+				});
+			}
+			return company;
+		});
 
 		return NextResponse.json({ client: updated });
 	} catch (error) {

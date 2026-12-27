@@ -15,6 +15,9 @@ import {
 } from "./matching-utils";
 import { representedCarteira } from "./pre-order-scope";
 
+/** Longest time a `getComparison` entry stays cached. */
+const COMPARISON_TTL_MS = 15 * 60 * 1000;
+
 function searchScopeKey(allowedSupplierIds?: string[]): string {
 	if (!allowedSupplierIds) return "unscoped";
 	if (allowedSupplierIds.length === 0) return "none";
@@ -110,18 +113,32 @@ export class OptimizedProductMatcher {
 	private static readonly BATCH_SIZE = 50;
 	private static readonly MAX_FUZZY_RESULTS = 10;
 
-	/** Buyers with a cached entry per comparison, so invalidation finds them all. */
-	private static readonly cachedBuyers = new Map<string, Set<string>>();
+	/**
+	 * Per-buyer cache keys and their comparison, so invalidation finds them all.
+	 * Ordered by last use, oldest first.
+	 */
+	private static readonly cachedBuyers = new Map<
+		string,
+		{ comparisonId: string; usedAt: number }
+	>();
 
 	/** Cache key of one comparison as seen by one buyer. */
 	private static comparisonKey(comparisonId: string, clientId: string): string {
-		const buyers =
-			OptimizedProductMatcher.cachedBuyers.get(comparisonId) ?? new Set();
-		OptimizedProductMatcher.cachedBuyers.set(
-			comparisonId,
-			buyers.add(clientId),
+		const tracked = OptimizedProductMatcher.cachedBuyers;
+		const now = Date.now();
+		// Drop keys whose entry is gone. A recent key may be absent only because its
+		// load is still running, so it stays until a full TTL has passed.
+		for (const [key, { usedAt }] of tracked) {
+			if (now - usedAt <= COMPARISON_TTL_MS) break;
+			if (!cache.comparisons.has(key)) tracked.delete(key);
+		}
+
+		const key = PriceCompareCache.keys.comparison(
+			`${comparisonId}:${clientId}`,
 		);
-		return PriceCompareCache.keys.comparison(`${comparisonId}:${clientId}`);
+		tracked.delete(key); // re-insert at the end: keeps the order by last use
+		tracked.set(key, { comparisonId, usedAt: now });
+		return key;
 	}
 
 	/**
@@ -836,7 +853,7 @@ export class OptimizedProductMatcher {
 		cache.comparisons,
 		(comparisonId: string, clientId: string) =>
 			OptimizedProductMatcher.comparisonKey(comparisonId, clientId),
-		15 * 60 * 1000,
+		COMPARISON_TTL_MS,
 	)
 	static async getComparison(
 		comparisonId: string,
@@ -1181,14 +1198,11 @@ export class OptimizedProductMatcher {
 	static invalidateComparison(comparisonId: string): void {
 		// The key without a buyer too: nothing of this comparison may survive.
 		cache.comparisons.delete(PriceCompareCache.keys.comparison(comparisonId));
-		for (const clientId of OptimizedProductMatcher.cachedBuyers.get(
-			comparisonId,
-		) ?? []) {
-			cache.comparisons.delete(
-				PriceCompareCache.keys.comparison(`${comparisonId}:${clientId}`),
-			);
+		for (const [key, entry] of OptimizedProductMatcher.cachedBuyers) {
+			if (entry.comparisonId !== comparisonId) continue;
+			cache.comparisons.delete(key);
+			OptimizedProductMatcher.cachedBuyers.delete(key);
 		}
-		OptimizedProductMatcher.cachedBuyers.delete(comparisonId);
 	}
 
 	/**

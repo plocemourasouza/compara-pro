@@ -123,6 +123,20 @@ export async function GET() {
 	}
 }
 
+/**
+ * Recusa única da agência para um cliente que já existe. A mesma resposta com
+ * ou sem outra agência atendendo: não confirma o vínculo de terceiros.
+ */
+function refuseExistingClient() {
+	return NextResponse.json(
+		{
+			error:
+				"Não foi possível adicionar este cliente. O cliente pode solicitar o vínculo pela plataforma.",
+		},
+		{ status: 403 },
+	);
+}
+
 export async function POST(request: Request) {
 	try {
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
@@ -215,6 +229,7 @@ export async function POST(request: Request) {
 				{ status: 409 },
 			);
 		}
+		const createdClient = !client;
 		if (client) {
 			const alreadyLinked = await prisma.supplierClient.findUnique({
 				where: {
@@ -223,34 +238,37 @@ export async function POST(request: Request) {
 						clientCompanyId: client.id,
 					},
 				},
-				select: { id: true },
+				select: { representativeCompanyId: true },
 			});
-			// Vale também para linha de agência que não representa mais o fornecedor:
-			// só o pedido do próprio comprador (aprovação) muda a linha de dono.
-			if (alreadyLinked) {
+			if (alreadyLinked?.representativeCompanyId === representativeCompanyId) {
 				return NextResponse.json(
 					{ error: "Cliente já está na sua carteira." },
 					{ status: 409 },
 				);
 			}
+			// Vale também para linha de agência que não representa mais o fornecedor:
+			// só o pedido do próprio comprador (aprovação) muda a linha de dono.
+			if (alreadyLinked) {
+				if (user.area !== "ADMIN") return refuseExistingClient();
+				return NextResponse.json(
+					{ error: "Cliente já está vinculado a este fornecedor." },
+					{ status: 409 },
+				);
+			}
 			// Não reescreve nome, contato nem endereço de um cliente que já existe.
-			// O vínculo só segue se a agência já atende esse cliente. Solicitação
-			// aprovada não basta: ela não registra qual agência aprovou, e a
-			// aprovação já cria a linha de quem aprovou. Admin (suporte) vincula.
+			// O vínculo só segue se a agência atende esse cliente hoje, por fornecedor
+			// que ainda representa. Solicitação aprovada não basta: ela não registra
+			// qual agência aprovou, e a aprovação já cria a linha de quem aprovou.
+			// Admin (suporte) vincula.
 			if (user.area !== "ADMIN") {
 				const agencyLink = await prisma.supplierClient.findFirst({
 					where: {
+						...(await carteiraScopeWhere(user)),
 						clientCompanyId: client.id,
-						representativeCompanyId,
 					},
 					select: { id: true },
 				});
-				if (!agencyLink) {
-					return NextResponse.json(
-						{ error: "Cliente não autorizou o vínculo." },
-						{ status: 403 },
-					);
-				}
+				if (!agencyLink) return refuseExistingClient();
 			}
 		} else {
 			client = await prisma.company.create({
@@ -271,12 +289,15 @@ export async function POST(request: Request) {
 			},
 		});
 
-		// Convida o usuário do cliente (primeiro acesso por código), se novo.
+		// Convida o usuário do cliente (primeiro acesso por código), se novo. Numa
+		// empresa que já existia, só o admin convida: o código daria à agência um
+		// login como o comprador. Sem convite, nem consulta o e-mail.
+		const mayInvite = createdClient || user.area === "ADMIN";
 		let activation: { code: string; link: string } | null = null;
-		const existingUser = await prisma.user.findUnique({
-			where: { email: userEmail },
-		});
-		if (!existingUser) {
+		const existingUser = mayInvite
+			? await prisma.user.findUnique({ where: { email: userEmail } })
+			: null;
+		if (mayInvite && !existingUser) {
 			const code = generateActivationCode();
 			await prisma.user.create({
 				data: {

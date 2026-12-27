@@ -57,6 +57,7 @@ export default async function EditClientPage({
 	return (
 		<EditClientForm
 			clientId={id}
+			canEditEmail={user.area === "ADMIN"}
 			defaultValues={{
 				name: client.name,
 				cnpj: client.cnpj ?? "",

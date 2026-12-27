@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
 	Form,
 	FormControl,
+	FormDescription,
 	FormField,
 	FormItem,
 	FormLabel,
@@ -40,11 +41,14 @@ type FormValues = z.infer<typeof schema>;
 interface EditClientFormProps {
 	clientId: string;
 	defaultValues: FormValues;
+	/** Só o administrador troca o e-mail de acesso do cliente. */
+	canEditEmail: boolean;
 }
 
 export default function EditClientForm({
 	clientId,
 	defaultValues,
+	canEditEmail,
 }: EditClientFormProps) {
 	const router = useRouter();
 	const form = useForm<FormValues>({
@@ -75,7 +79,7 @@ export default function EditClientForm({
 			}
 			setVal("name", data.name);
 			if (data.responsibleName) setVal("responsibleName", data.responsibleName);
-			if (data.email) setVal("responsibleEmail", data.email);
+			if (canEditEmail && data.email) setVal("responsibleEmail", data.email);
 			if (data.phone) setVal("responsiblePhone", masks.phone(data.phone));
 			const a = data.address ?? {};
 			if (a.zipCode) setVal("zipCode", masks.cep(a.zipCode));
@@ -315,8 +319,14 @@ export default function EditClientForm({
 									<FormItem className="sm:col-span-2">
 										<FormLabel>E-mail *</FormLabel>
 										<FormControl>
-											<Input type="email" {...field} />
+											<Input type="email" readOnly={!canEditEmail} {...field} />
 										</FormControl>
+										{!canEditEmail && (
+											<FormDescription>
+												É o e-mail de acesso do cliente. Para trocar, fale com o
+												administrador.
+											</FormDescription>
+										)}
 										<FormMessage />
 									</FormItem>
 								)}

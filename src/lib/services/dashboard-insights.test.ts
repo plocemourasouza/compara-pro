@@ -562,6 +562,43 @@ describe("buildDashboardInsights — representante: Pedidos só da própria agê
 		},
 	);
 
+	it.each([
+		["agência", "agency-x", { comparison: { clientId: { in: ["client-x"] } } }],
+		["suporte do ADMIN", undefined, {}],
+	])(
+		"comparações, tipos de match e baixa confiança: %s",
+		async (_label, representativeCompanyId, clientFilter) => {
+			const { build, prismaMock } = await setupInsights();
+			(
+				prismaMock.supplierClient.findMany as unknown as {
+					mockResolvedValue: (v: unknown) => void;
+				}
+			).mockResolvedValue([{ clientCompanyId: "client-x" }]);
+
+			await build({
+				kind: "representative",
+				supplierCompanyIds: ["s1"],
+				representativeCompanyId,
+			});
+
+			const reach = {
+				supplierMatches: {
+					some: { supplierCompanyId: { in: ["s1"] }, isActive: true },
+				},
+				...clientFilter,
+			};
+			expect(prismaMock.comparison.count).toHaveBeenCalledWith({
+				where: { matches: { some: reach } },
+			});
+			expect(prismaMock.comparisonMatch.groupBy).toHaveBeenCalledWith(
+				expect.objectContaining({ where: reach }),
+			);
+			expect(prismaMock.comparisonMatch.count).toHaveBeenCalledWith({
+				where: { ...reach, confidence: { lt: expect.any(Number) } },
+			});
+		},
+	);
+
 	it("sem agência (suporte do ADMIN), os Pedidos de todas as agências entram", async () => {
 		const { build, prismaMock } = await setupInsights();
 

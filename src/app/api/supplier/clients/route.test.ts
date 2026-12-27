@@ -19,7 +19,9 @@ vi.mock("@/lib/auth-server", () => ({
 }));
 
 const { requireAuth } = await import("@/lib/auth-server");
-const { getRepresentedSupplierIds } = await import("@/lib/auth-scope");
+const { getRepresentedSupplierIds, scopedSupplierIds } = await import(
+	"@/lib/auth-scope"
+);
 const { GET, POST } = await import("./route");
 
 function post(body: unknown) {
@@ -38,6 +40,12 @@ const body = {
 	cnpj: "44.444.444/0001-91",
 	userName: "Ana Lima",
 	userEmail: "ana@loja.example",
+};
+
+/** Recusa única da agência: não diz se outra agência atende o cliente. */
+const NEUTRAL_REFUSAL = {
+	error:
+		"Não foi possível adicionar este cliente. O cliente pode solicitar o vínculo pela plataforma.",
 };
 
 describe("POST /api/supplier/clients", () => {
@@ -129,11 +137,9 @@ describe("POST /api/supplier/clients", () => {
 
 			const response = await post(body);
 
-			expect(response.status).toBe(409);
+			expect(response.status).toBe(403);
 			// Mesma resposta nos dois casos: não revela conta nem outra agência.
-			expect(await response.json()).toEqual({
-				error: "Cliente já está na sua carteira.",
-			});
+			expect(await response.json()).toEqual(NEUTRAL_REFUSAL);
 			expectNothingWritten();
 		},
 	);
@@ -148,7 +154,7 @@ describe("POST /api/supplier/clients", () => {
 
 		const response = await post(body);
 
-		expect(response.status).toBe(409);
+		expect(response.status).toBe(403);
 		expect(await response.json()).not.toHaveProperty("activation");
 		expectNothingWritten();
 	});
@@ -216,7 +222,7 @@ describe("POST /api/supplier/clients", () => {
 			userEmail: "atacante@agencia.example",
 		});
 
-		expect([first.status, second.status]).toEqual([409, 403]);
+		expect([first.status, second.status]).toEqual([403, 403]);
 		expect(await second.json()).not.toHaveProperty("activation");
 		expect(row.representativeCompanyId).toBe("agency-old");
 		expectNothingWritten();
@@ -242,8 +248,9 @@ describe("POST /api/supplier/clients", () => {
 		["de outra empresa", "other", false],
 		["do próprio cliente", "client-1", true],
 	])(
-		"e-mail já cadastrado %s: userExisted só fala do próprio cliente",
+		"admin, e-mail já cadastrado %s: userExisted só fala do próprio cliente",
 		async (_label, companyId, userExisted) => {
+			asAdmin();
 			prismaMock.company.findFirst.mockResolvedValue({
 				id: "client-1",
 				type: "CLIENT",
@@ -258,7 +265,10 @@ describe("POST /api/supplier/clients", () => {
 				companyId,
 			} as never);
 
-			const response = await post(body);
+			const response = await post({
+				...body,
+				representativeCompanyId: "agency-1",
+			});
 
 			expect(response.status).toBe(201);
 			expect(await response.json()).toMatchObject({
@@ -273,8 +283,182 @@ describe("POST /api/supplier/clients", () => {
 
 		const response = await post(body);
 
-		expect(response.status).toBe(409);
+		expect(response.status).toBe(403);
 		expect(prismaMock.supplierClient.updateMany).not.toHaveBeenCalled();
+	});
+
+	function asAdmin() {
+		vi.mocked(requireAuth).mockResolvedValue(fakeUser("ADMIN") as never);
+		prismaMock.representativeSupplier.findUnique.mockResolvedValue({
+			id: "link-1",
+		} as never);
+	}
+
+	/** Cliente existente com estas linhas de carteira; o `where` é aplicado. */
+	function existingClient(
+		...rows: { supplierCompanyId: string; representativeCompanyId: string }[]
+	) {
+		prismaMock.company.findFirst.mockResolvedValue({
+			id: "client-1",
+			type: "CLIENT",
+			name: "Loja Demo",
+		} as never);
+		prismaMock.supplierClient.findUnique.mockImplementation(((args: {
+			where: {
+				supplierCompanyId_clientCompanyId: { supplierCompanyId: string };
+			};
+		}) =>
+			Promise.resolve(
+				rows.find(
+					(r) =>
+						r.supplierCompanyId ===
+						args.where.supplierCompanyId_clientCompanyId.supplierCompanyId,
+				) ?? null,
+			)) as never);
+		prismaMock.supplierClient.findFirst.mockImplementation(((args: {
+			where: {
+				representativeCompanyId?: string;
+				supplierCompanyId?: { in: string[] };
+			};
+		}) =>
+			Promise.resolve(
+				rows.find(
+					(r) =>
+						(args.where.representativeCompanyId === undefined ||
+							args.where.representativeCompanyId ===
+								r.representativeCompanyId) &&
+						(args.where.supplierCompanyId?.in.includes(r.supplierCompanyId) ??
+							true),
+				) ?? null,
+			)) as never);
+	}
+
+	it.each([
+		["desconhecido", null],
+		["de usuário do próprio cliente", { id: "u-1", companyId: "client-1" }],
+		["de outra empresa", { id: "u-2", companyId: "other" }],
+	])(
+		"cliente existente da agência, fornecedor recém-criado por ela, e-mail %s: só o vínculo, sem usuário nem código",
+		async (_label, existingUser) => {
+			existingClient({
+				supplierCompanyId: "sup-1",
+				representativeCompanyId: "agency-1",
+			});
+			vi.mocked(getRepresentedSupplierIds).mockResolvedValueOnce([
+				"sup-1",
+				"sup-fantasma",
+			]);
+			prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+
+			const response = await post({
+				...body,
+				supplierCompanyId: "sup-fantasma",
+				userEmail: "atacante@agencia.example",
+			});
+
+			expect(response.status).toBe(201);
+			// Resposta idêntica nos três casos: não revela se o e-mail tem conta.
+			expect(await response.json()).toEqual({
+				client: { id: "client-1", name: "Loja Demo" },
+				activation: null,
+				userExisted: false,
+			});
+			expect(prismaMock.user.create).not.toHaveBeenCalled();
+			expect(prismaMock.supplierClient.create).toHaveBeenCalledWith({
+				data: {
+					supplierCompanyId: "sup-fantasma",
+					clientCompanyId: "client-1",
+					representativeCompanyId: "agency-1",
+				},
+			});
+		},
+	);
+
+	it("linha própria de fornecedor que a agência não representa mais não autoriza", async () => {
+		existingClient({
+			supplierCompanyId: "sup-antigo",
+			representativeCompanyId: "agency-1",
+		});
+		vi.mocked(scopedSupplierIds).mockResolvedValue(["sup-1"]);
+		prismaMock.user.findUnique.mockResolvedValue(null);
+
+		const response = await post(body);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual(NEUTRAL_REFUSAL);
+		expectNothingWritten();
+	});
+
+	it("só a dona da linha lê 'já está na sua carteira'", async () => {
+		existingClient({
+			supplierCompanyId: "sup-1",
+			representativeCompanyId: "agency-1",
+		});
+
+		const response = await post(body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({
+			error: "Cliente já está na sua carteira.",
+		});
+		expectNothingWritten();
+	});
+
+	it("cliente de outra agência e cliente sem vínculo recebem a mesma recusa", async () => {
+		existingClient({
+			supplierCompanyId: "sup-1",
+			representativeCompanyId: "agency-2",
+		});
+		const held = await post(body);
+		existingClient();
+		const unlinked = await post(body);
+
+		expect(held.status).toBe(unlinked.status);
+		expect(await held.json()).toEqual(NEUTRAL_REFUSAL);
+		expect(await unlinked.json()).toEqual(NEUTRAL_REFUSAL);
+		expectNothingWritten();
+	});
+
+	it("cliente novo: a agência cria o primeiro usuário e recebe o código", async () => {
+		prismaMock.company.findFirst.mockResolvedValue(null);
+		prismaMock.company.create.mockResolvedValue({
+			id: "client-new",
+			name: "Loja Nova",
+		} as never);
+		prismaMock.user.findUnique.mockResolvedValue(null);
+
+		const response = await post(body);
+
+		expect(response.status).toBe(201);
+		expect(await response.json()).toMatchObject({
+			client: { id: "client-new" },
+			activation: { code: expect.stringMatching(/^\d{6}$/) },
+			userExisted: false,
+		});
+		expect(prismaMock.user.create).toHaveBeenCalledWith({
+			data: expect.objectContaining({
+				email: "ana@loja.example",
+				companyId: "client-new",
+				password: null,
+			}),
+		});
+	});
+
+	it("admin: cliente existente ainda recebe usuário e código", async () => {
+		asAdmin();
+		existingClient();
+		prismaMock.user.findUnique.mockResolvedValue(null);
+
+		const response = await post({
+			...body,
+			representativeCompanyId: "agency-1",
+		});
+
+		expect(response.status).toBe(201);
+		expect(await response.json()).toMatchObject({
+			activation: { code: expect.any(String) },
+		});
+		expect(prismaMock.user.create).toHaveBeenCalledTimes(1);
 	});
 
 	it("agência que não representa o fornecedor não reatribui nada", async () => {

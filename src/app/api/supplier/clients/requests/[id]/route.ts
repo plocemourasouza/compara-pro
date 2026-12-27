@@ -50,14 +50,17 @@ export async function PATCH(
 
 		const approve = parsed.data.action === "APPROVE";
 
-		await prisma.$transaction(async (tx) => {
-			await tx.supplierLinkRequest.update({
-				where: { id },
+		const answered = await prisma.$transaction(async (tx) => {
+			// A condição vai no próprio UPDATE: de duas respostas simultâneas, só a
+			// primeira grava.
+			const { count } = await tx.supplierLinkRequest.updateMany({
+				where: { id, status: "PENDING" },
 				data: {
 					status: approve ? "APPROVED" : "REJECTED",
 					respondedAt: new Date(),
 				},
 			});
+			if (count === 0) return false;
 			if (approve) {
 				// Vínculo idempotente.
 				const existing = await tx.supplierClient.findUnique({
@@ -91,7 +94,14 @@ export async function PATCH(
 					});
 				}
 			}
+			return true;
 		});
+		if (!answered) {
+			return NextResponse.json(
+				{ error: "Solicitação já respondida" },
+				{ status: 409 },
+			);
+		}
 
 		// Notifica os usuários do cliente.
 		const clientUsers = await prisma.user.findMany({

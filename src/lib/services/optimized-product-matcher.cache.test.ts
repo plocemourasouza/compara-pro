@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prismaMock, resetPrismaMock } from "@/test/prisma-mock";
 
 vi.mock("@/lib/db", () => ({ prisma: prismaMock }));
@@ -97,5 +97,50 @@ describe("OptimizedProductMatcher comparison cache", () => {
 		await read();
 
 		expect(prismaMock.comparison.findFirst).toHaveBeenCalledTimes(5);
+	});
+
+	describe("controle de compradores em cache", () => {
+		// biome-ignore lint/complexity/useLiteralKeys: campo privado, como acima
+		const tracked = OptimizedProductMatcher["cachedBuyers"];
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			tracked.clear();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("encolhe quando as entradas expiram", async () => {
+			prismaMock.comparison.findFirst.mockResolvedValue({ id: "x" } as never);
+			for (let i = 0; i < 5; i++) {
+				await OptimizedProductMatcher.getComparison(`cmp-${i}`, "buyer-a");
+			}
+			expect(tracked.size).toBe(5);
+
+			vi.advanceTimersByTime(16 * 60 * 1000);
+			await OptimizedProductMatcher.getComparison("cmp-new", "buyer-a");
+
+			expect(tracked.size).toBe(1);
+		});
+
+		it("não esquece um comprador cuja leitura ainda está em andamento", async () => {
+			let finish: (value: unknown) => void = () => {};
+			prismaMock.comparison.findFirst.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				}) as never,
+			);
+			prismaMock.comparison.findFirst.mockResolvedValue({ id: "x" } as never);
+			const slow = OptimizedProductMatcher.getComparison("cmp-1", "buyer-a");
+			await OptimizedProductMatcher.getComparison("cmp-2", "buyer-b");
+			finish({ id: "cmp-1" });
+			await slow;
+
+			OptimizedProductMatcher.invalidateComparison("cmp-1");
+			await OptimizedProductMatcher.getComparison("cmp-1", "buyer-a");
+
+			expect(prismaMock.comparison.findFirst).toHaveBeenCalledTimes(3);
+		});
 	});
 });

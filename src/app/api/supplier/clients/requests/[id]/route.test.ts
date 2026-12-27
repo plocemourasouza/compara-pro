@@ -20,15 +20,16 @@ vi.mock("@/lib/auth-server", () => ({
 const { requireAuth } = await import("@/lib/auth-server");
 const { PATCH } = await import("./route");
 
-function approve() {
+function respond(action: "APPROVE" | "REJECT") {
 	return PATCH(
 		new Request("http://localhost", {
 			method: "PATCH",
-			body: JSON.stringify({ action: "APPROVE" }),
+			body: JSON.stringify({ action }),
 		}),
 		{ params: Promise.resolve({ id: "req-1" }) },
 	);
 }
+const approve = () => respond("APPROVE");
 
 describe("PATCH /api/supplier/clients/requests/[id] — linha de carteira existente", () => {
 	beforeEach(() => {
@@ -50,6 +51,7 @@ describe("PATCH /api/supplier/clients/requests/[id] — linha de carteira existe
 			id: "row-1",
 			representativeCompanyId: "agency-old",
 		} as never);
+		prismaMock.supplierLinkRequest.updateMany.mockResolvedValue({ count: 1 });
 		prismaMock.supplierClient.updateMany.mockResolvedValue({ count: 1 });
 		prismaMock.user.findMany.mockResolvedValue([] as never);
 	});
@@ -110,5 +112,33 @@ describe("PATCH /api/supplier/clients/requests/[id] — linha de carteira existe
 		expect((await approve()).status).toBe(404);
 		expect(prismaMock.supplierClient.updateMany).not.toHaveBeenCalled();
 		expect(prismaMock.supplierLinkRequest.update).not.toHaveBeenCalled();
+		expect(prismaMock.supplierLinkRequest.updateMany).not.toHaveBeenCalled();
 	});
+
+	it("grava a resposta só se a solicitação ainda estiver pendente", async () => {
+		expect((await respond("REJECT")).status).toBe(200);
+		expect(prismaMock.supplierLinkRequest.updateMany).toHaveBeenCalledWith({
+			where: { id: "req-1", status: "PENDING" },
+			data: { status: "REJECTED", respondedAt: expect.any(Date) },
+		});
+	});
+
+	it.each(["APPROVE", "REJECT"] as const)(
+		"%s sobre solicitação respondida nesse meio-tempo: 409 e nada é gravado",
+		async (action) => {
+			prismaMock.supplierLinkRequest.updateMany.mockResolvedValue({ count: 0 });
+			prismaMock.supplierClient.findUnique.mockResolvedValue(null);
+			prismaMock.user.findMany.mockResolvedValue([{ id: "u-1" }] as never);
+
+			const response = await respond(action);
+
+			expect(response.status).toBe(409);
+			expect(await response.json()).toEqual({
+				error: "Solicitação já respondida",
+			});
+			expect(prismaMock.supplierClient.create).not.toHaveBeenCalled();
+			expect(prismaMock.supplierClient.updateMany).not.toHaveBeenCalled();
+			expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
+		},
+	);
 });

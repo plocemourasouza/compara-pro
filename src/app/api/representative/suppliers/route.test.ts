@@ -83,8 +83,12 @@ describe("POST /api/representative/suppliers", () => {
 		});
 
 		expect(response.status).toBe(201);
+		expect(await response.json()).toEqual({
+			supplier: { id: "sup-1", name: "Fornecedor Alfa" },
+		});
 		expect(prismaMock.company.update).not.toHaveBeenCalled();
-		expect(prismaMock.representativeSupplier.upsert).toHaveBeenCalled();
+		// Sem escrita: o admin pode ter removido o vínculo depois da leitura.
+		expect(prismaMock.representativeSupplier.upsert).not.toHaveBeenCalled();
 	});
 
 	it.each([
