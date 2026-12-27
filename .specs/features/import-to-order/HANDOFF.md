@@ -226,3 +226,83 @@ tests/hooks/cases.tsv (CC-99..CC-105), 14 fixture files. Contracts 73/73, race t
   build failure; not checked whether it predates this pass.
 - Not verified: the backfill migration against any real data beyond the rolled-back local dry-run; Firefox/Safari/mobile.
 - Local comparisons created before this pass still hold unit-price totals because the backfill is unapplied.
+
+## 2026-12-27 — risk-mitigation pass (committed locally on main, NOT pushed)
+
+Reader has zero context. `main` is 10 commits ahead of `origin/main`; `dev` not updated. Nothing pushed: pushing `main` deploys on
+Vercel and the build applies migration `20261226120000_backfill_comparison_best_price_total` to remote Supabase. Owner's OK pending.
+
+Commits of this pass: `70b5b0a` (test infra), `0c62ae3` (auth-server), `b9328bb` (unlink policy, bulk-action, manual match),
+`202a250` and `5f28c1e` (account-takeover fixes in carteira routes), plus the docs commit that carries this section.
+
+### Decided and implemented
+- **Agency unlink = keep history, stop new business** (option A). Reads of Pedidos by `representativeId` only
+  (`preOrderReadScopeWhere`, `representativeReadsPreOrder` in src/lib/services/pre-order-scope.ts); answering still needs own
+  agency AND current link. A carteira row counts for new business only while the agency it names still represents the supplier
+  (src/lib/auth-scope.ts, matcher, manual match, order creation → 400 naming the supplier before the transaction). Unlink (agency
+  and admin routes) locks, counts ACTIVE Pedidos, deletes in one transaction; order creation reads links `FOR SHARE` in sorted order.
+- **Relink of an existing supplier stays admin-only.** Self-relink was built and reverted: without a stored marker "I left" and
+  "an admin removed me" are indistinguishable. Self-service needs a schema change (owner decision).
+- **Carteira is isolated per agency.** `carteiraScopeWhere` (src/app/api/supplier/clients/carteira-row.ts) = rows the caller owns
+  for suppliers it currently represents. Used by every agency-reachable carteira read/write, the edit page, CNPJ reveal, counts and
+  dashboard figures. Another agency of the same supplier gets 404. Before this pass these were scoped by supplier only.
+- **Agencies no longer touch buyer identity or logins** (pre-existing holes, reproduced by review against the real handlers):
+  add-client creates a user + activation code only for a company created by that same request (or admin); for an existing client
+  the agency gets the link only, and needs a current row of its own (otherwise neutral 403). In the client PUT a non-admin cannot
+  change the login e-mail, a CNPJ already stored, or the buyer's user row (name/phone/e-mail). The edit form shows those read-only.
+- **Stale carteira row is reassigned only on link-request approval** (buyer-initiated), condition inside the UPDATE; answer is
+  conditional on PENDING (409 otherwise).
+- **bulk-action:** rows locked `ORDER BY id FOR UPDATE` before the read; one retry on deadlock/serialization (P2034, or P2010 with
+  SQLSTATE 40P01/40001 from the driver adapter); notifications in one `createMany` after commit; e-mails after the response via
+  `after()`, 5 s timeout each, stop after 3 consecutive failures. Integration test against local Postgres: `bun run test:db`
+  (skipped unless `RUN_DB_INTEGRATION=1` and `DATABASE_URL` is `localhost:5435`).
+- **Manual match** recalculates `bestPrice`, `bestPriceTotal` and counters in one transaction (shared rule in
+  src/lib/services/comparison-totals.ts) and invalidates the parecer and comparison caches. `/api/compare` and `getComparison`
+  cache keys now include buyer and supplier scope.
+- **Test infra:** `verify:cycle` has its own markers; `user-activation.spec` removes its user; firefox + webkit projects run the
+  3 `@cross-browser` tests; local-database guard by parsed URL in scripts/lib/local-db.cjs; `/perfil` build log gone
+  (`unstable_rethrow` in src/lib/auth-server.ts).
+- **scripts/sql/best-price-total-snapshot.sql** (manual, NEVER run): copy of current totals before the deploy, dry-run count,
+  rollback. Run step 1 on remote before pushing; rerun the migration's UPDATE once after the deploy is serving.
+
+### Verified on the final tree (2026-12-27, local database localhost:5435)
+`tsc --noEmit` exit 0; `bun run lint` 0 errors, 1 warning (`<img>` in brand-mark.tsx); Vitest 978 passed, 5 skipped (the DB
+suite); `bun run test:db` 5 passed, no pg deprecation warning; `./node_modules/.bin/next build` exit 0, 45/45, no warnings;
+Playwright `--workers=1` 66 passed (chromium 60, firefox 3, webkit 3); `bun run verify:cycle` `CICLO OK`, exit 0.
+Authenticated checks on the running app (by QA agents, last full set on the tree of `202a250`): unlink 409 with ACTIVE Pedido,
+200 after; history still readable, answer refused, other agency 403; no offers/search results/orders for the unlinked supplier;
+relink by the agency 409; second agency 404 on list/GET/PUT/DELETE of the first agency's client; add existing client → link only,
+no code, no user; new client → code + one user; agency e-mail change 403, nothing saved; link request answered twice → 409;
+manual match total equals SQL Σ(price × quantity); bulk-action 200/403/401 contract. On `5f28c1e` (by the orchestrator): agency
+CNPJ change/clear → 403, company unchanged; edit page read-only fields per role.
+Three adversarial review passes; the last verdict was OK TO COMMIT with notes, and its major + three minors were then fixed in
+`5f28c1e` — that last commit had the full gate but NO further review pass.
+
+### Open — owner decisions
+1. Push `main` + `dev` (deploy + backfill on remote).
+2. Product changes made to close account takeover — confirm or ask for another design: agencies cannot invite extra users into an
+   existing client; cannot change a client's login e-mail or stored CNPJ (admin does); an agency with no row of its own for an
+   existing client needs the buyer's link request (an APPROVED request no longer authorizes: the model does not record which
+   agency approved — recording it needs a schema change).
+3. Self-service relink for agencies (needs a stored marker → schema change).
+4. Radix versions published 2026-12-25 were kept.
+5. `docs/lista-precos-{comprador,representante}.xlsx` untracked: commit or ignore.
+
+### Open — known limits, not fixed
+- Agency creating a NEW client learns whether an e-mail already has an account (no code comes back); public register and
+  `/api/users` reveal the same. By design the agency receives the activation code of a client it creates.
+- Link requests never expire and buyers cannot cancel one or remove a link; an old PENDING request can still be approved.
+- In-memory cache invalidation is per server instance; a parecer being generated during a manual match can be cached stale.
+- `createComparison` caches an object shaped differently from what `getComparison` reads back, under the same key.
+- Batch e-mails: timeout stops the wait, not the send; a 429 loses that e-mail. `mailer.ts` behaviour with a real provider untested.
+- Neutral 403 on add-client returns earlier for "held by another agency" than for "nobody authorized" (timing).
+- `src/app/api/client/dashboard/route.ts` supplier count still includes suppliers without an active agency.
+- `ComparisonMatch.bestSupplierId` is not maintained by manual match (no reader found).
+- No E2E test clicks a tab or opens the command palette; cross-browser coverage is 3 smoke tests.
+- Not verified on real Postgres: concurrent approve/reject of a link request, unlink vs order-creation race end to end, the
+  pair-based dashboard filter. Not verified at all: Safari/mobile by hand, the backfill on remote data.
+- Local database leftovers from verification: 23 old `e2e-*` users, company "Fornecedor GateLink 1798401308627" with one APPROVED
+  link request, three demo-buyer notifications. Harmless; not removed.
+- OSForge `route-guard.py` fix (QUESTION exemption) is still uncommitted and undeployed in `/Users/paulosouza/Development/osforge`
+  (branch `intake/pacote-02`); commit + deploy from the hub session.
+

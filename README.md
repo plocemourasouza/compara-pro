@@ -114,8 +114,8 @@ quebra se um handler novo esquecer o gate. Advisories de dependência aceitas es
 
 ## Status
 
-MVP funcional: `tsc --noEmit` limpo, Biome sem erros, **824** testes unitários (Vitest),
-**60** specs E2E (Playwright) e verificação ponta a ponta por scripts (`npm run verify:cycle`) como
+MVP funcional: `tsc --noEmit` limpo, Biome sem erros, **978** testes unitários (Vitest),
+**66** specs E2E (Playwright) e verificação ponta a ponta por scripts (`npm run verify:cycle`) como
 oráculo de integração. O fluxo completo comprador→representante é coberto pela UI em
 `e2e/business-flow-deep.spec.ts` e pela API no `verify:cycle`.
 

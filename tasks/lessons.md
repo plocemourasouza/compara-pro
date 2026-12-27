@@ -67,3 +67,18 @@
 - **🧠 Context:** `bun run build` roda `prisma migrate deploy` no banco remoto; para verificar o build use
   `./node_modules/.bin/next build`. Agentes paralelos na mesma árvore de trabalho precisam de listas de
   arquivos disjuntas e de um único dono para `node_modules`.
+
+## Desvínculo de fornecedor e isolamento da carteira (2026-12-27)
+
+- 🔒 Linha de carteira dá à agência o vínculo comercial, não o direito de criar login. Convite (usuário + código de ativação) só para empresa cliente criada na própria requisição; para cliente existente, só o vínculo. Antes, uma agência com uma linha qualquer entrava como o comprador em duas chamadas.
+- 🔒 Quem controla o e-mail de acesso controla a conta: código de ativação e "reenviar código" vão para ele. E-mail, nome e telefone do usuário do comprador e o CNPJ já gravado só mudam pelo admin. Recusa antes de qualquer consulta, para a resposta não revelar se o e-mail tem conta.
+- 🔒 Escopo por fornecedor não isola agências: várias representam o mesmo fornecedor. Toda leitura ou escrita de carteira por agência filtra por `representativeCompanyId` E vínculo atual (`carteiraScopeWhere`). Em totais, o que pertence à agência é o par fornecedor×cliente, não o cliente.
+- 📐 Regra de leitura separada da de escrita: histórico de Pedidos por `representativeId` (`preOrderReadScopeWhere`); responder exige também o vínculo atual. Afrouxar leitura nunca reaproveita a função de escrita.
+- 📐 "Saí" e "fui removida" são iguais sem marcador no banco: revínculo de fornecedor existente fica só com o admin enquanto não houver esse marcador.
+- 🐛 Correção de segurança abre caminho vizinho: reatribuir linha de carteira órfã na adição pela agência virou tomada de conta. Três revisões adversariais seguidas acharam um caminho novo cada; rodar revisão depois de cada correção, não só no fim.
+- 🐛 Prisma com `adapter-pg` reporta deadlock em query crua como `P2010` com `meta.driverAdapterError.cause.originalCode` = `40P01`; só `P2034` não basta.
+- 🐛 Prisma carrega relações irmãs em paralelo na conexão única da transação interativa: aviso `client.query() when the client is already executing a query` (removido no pg 9). Dentro da transação, uma relação por leitura.
+- 🐛 `revalidatePath` para rota extinta falha em silêncio (`/dashboard/compare` → `/client/compare`).
+- 🐛 WebKit transforma requisição abortada pela navegação em `pageerror`; `networkidle` retorna cedo após navegação client-side. Esperar a rede assentar (sem requisição pendente por 500 ms) antes do próximo `goto`.
+- ⚡ Cache em memória: chave precisa do escopo de quem lê (comprador + fornecedores), senão oferta de fornecedor desvinculado sobrevive minutos. Invalidação vale só para a instância atual.
+- 🧠 Guarda de "banco local" por regex aceita `?host=remoto`; interpretar a URL e recusar `host`/`hostaddr`/`port` na query (`scripts/lib/local-db.cjs`).
