@@ -2,9 +2,9 @@ import { expect, test } from "@playwright/test";
 
 // Preço em formato de moeda + Unidade como combobox (valor em maiúsculo) no
 // cadastro de produtos.
-test("editar produto mostra preço em moeda e unidade em maiúsculo", async ({
-	page,
-}) => {
+test("editar produto mostra preço em moeda e unidade em maiúsculo", {
+	tag: "@cross-browser",
+}, async ({ page }) => {
 	await page.goto("/auth/login");
 	await page.fill('input[name="email"]', "admin@demo.com");
 	await page.fill('input[name="password"]', "demo1234");

@@ -5,22 +5,32 @@
  *
  *   bun run verify:cycle          (BASE_URL, padrão http://localhost:3150)
  *
- * Os dados são próprios: fornecedores "Fornecedor E2E Verify *" e a lista
- * `compra-pedido.csv`, a mesma marcação da fixture do E2E. Por isso a limpeza é
- * o `teardown` dela (no início e no fim) e, se o processo for morto no meio,
- * `bun run e2e:cleanup` também remove tudo. Não rode junto com a suíte E2E.
+ * Os dados têm marcação própria (fornecedores "Fornecedor VerifyCycle *" e
+ * arquivos `verify-cycle-*.csv`), distinta da fixture do E2E. A limpeza roda no
+ * início e no fim e só remove o que carrega essa marcação; se o processo for
+ * morto no meio, a próxima execução recolhe as sobras.
+ *
+ * Ainda assim, não rode junto com a suíte E2E: o teardown global dela apaga
+ * toda comparação, Pedido e notificação criados durante a rodada.
  */
 require("dotenv").config({ path: ".env.local", quiet: true });
 require("dotenv").config({ quiet: true });
 const jwt = require("jsonwebtoken");
 const { PrismaPg } = require("@prisma/adapter-pg");
 const { PrismaClient } = require("../src/generated/prisma");
-const { teardown, SUPPLIER_PREFIX } = require("./e2e-import-fixture.cjs");
+const { teardown } = require("./e2e-import-fixture.cjs");
+const { isLocalDatabaseUrl } = require("./lib/local-db.cjs");
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:3150";
 const LOCAL_HOSTS = ["localhost", "127.0.0.1"];
 const BUYER_EMAIL = "comprador@demo.com";
 const AGENCY_EMAIL = "representante@demo.com";
+const SUPPLIER_PREFIX = "Fornecedor VerifyCycle ";
+const UPLOAD_FILE_NAME = "verify-cycle-compra.csv";
+const MARKERS = {
+	supplierPrefix: SUPPLIER_PREFIX,
+	uploadFileName: UPLOAD_FILE_NAME,
+};
 
 const ITEMS = [
 	{ sku: "VFY-ROL", name: "Rolamento Krandivex VFY", quantity: 4 },
@@ -29,8 +39,8 @@ const ITEMS = [
 ];
 // Cada fornecedor vence pelo menos um item: o create-batch gera dois Pedidos.
 const SUPPLIERS = [
-	{ name: `${SUPPLIER_PREFIX}Verify Um`, prices: [10, 20, 30] },
-	{ name: `${SUPPLIER_PREFIX}Verify Dois`, prices: [9, 22, 28] },
+	{ name: `${SUPPLIER_PREFIX}Um`, prices: [10, 20, 30] },
+	{ name: `${SUPPLIER_PREFIX}Dois`, prices: [9, 22, 28] },
 ];
 const bestPriceOf = (index) =>
 	Math.min(...SUPPLIERS.map((s) => s.prices[index]));
@@ -53,11 +63,13 @@ function assertLocal(label, value) {
 	} catch {
 		throw new Error(`${label} ausente ou inválida`);
 	}
-	// `?host=` numa connection string do pg sobrepõe o host da URL.
-	assert(
-		LOCAL_HOSTS.includes(url.hostname) && !url.searchParams.has("host"),
-		`${label} não é local (${url.host}) — recusado`,
-	);
+	// Para o banco vale a regra estrita (host, porta 5435 e nenhum parâmetro que
+	// o `pg` use para sobrepor host/porta); para o app, só o host.
+	const local =
+		label === "DATABASE_URL"
+			? isLocalDatabaseUrl(value)
+			: LOCAL_HOSTS.includes(url.hostname);
+	assert(local, `${label} não é local (${url.host}) — recusado`);
 	return url.host;
 }
 
@@ -175,7 +187,7 @@ async function cycle(prisma) {
 		for (const [index, supplier] of suppliers.entries()) {
 			await upload(
 				agency,
-				`verify-precos-${index + 1}.csv`,
+				`verify-cycle-precos-${index + 1}.csv`,
 				[
 					"sku,name,price",
 					...ITEMS.map(
@@ -190,7 +202,7 @@ async function cycle(prisma) {
 	const uploadId = await step("comprador importa a lista de compra", () =>
 		upload(
 			buyer,
-			"compra-pedido.csv",
+			UPLOAD_FILE_NAME,
 			[
 				"SKU,Produto,Quantidade",
 				...ITEMS.map((item) => `${item.sku},${item.name},${item.quantity}`),
@@ -332,15 +344,15 @@ async function main() {
 		adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
 	});
 	try {
-		await teardown(prisma); // sobras de uma rodada interrompida
+		await teardown(prisma, MARKERS); // sobras de uma rodada interrompida
 		try {
 			await cycle(prisma);
 		} finally {
 			// Falha na limpeza não pode esconder a etapa que falhou.
-			await teardown(prisma).catch((error) => {
+			await teardown(prisma, MARKERS).catch((error) => {
 				process.exitCode = 1;
 				console.error(
-					`FALHOU na limpeza (rode bun run e2e:cleanup): ${error.message}`,
+					`FALHOU na limpeza (rode verify:cycle de novo): ${error.message}`,
 				);
 			});
 		}

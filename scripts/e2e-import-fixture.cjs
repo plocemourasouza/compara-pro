@@ -17,6 +17,7 @@ require("dotenv").config({ path: ".env.local", quiet: true });
 require("dotenv").config({ quiet: true });
 const { PrismaPg } = require("@prisma/adapter-pg");
 const { PrismaClient } = require("../src/generated/prisma");
+const { isLocalDatabaseUrl } = require("./lib/local-db.cjs");
 
 const SUPPLIER_PREFIX = "Fornecedor E2E ";
 const UPLOAD_FILE_NAME = "compra-pedido.csv";
@@ -44,23 +45,33 @@ const SUPPLIERS = [
 
 function createPrisma() {
 	const url = process.env.DATABASE_URL ?? "";
-	if (!/@(localhost|127\.0\.0\.1)[:/]/.test(url)) {
+	if (!isLocalDatabaseUrl(url)) {
 		throw new Error("e2e-import-fixture só roda contra o banco local");
 	}
 	return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
 }
 
-/** Remove, em ordem de FK, tudo que o spec criou. Idempotente. */
-async function teardown(prisma) {
+/**
+ * Remove, em ordem de FK, tudo que carrega a marcação recebida (padrão: a do
+ * spec de E2E). Idempotente.
+ */
+async function teardown(
+	prisma,
+	{ supplierPrefix = SUPPLIER_PREFIX, uploadFileName = UPLOAD_FILE_NAME } = {},
+) {
+	// Prefixo vazio casaria com todos os fornecedores do banco.
+	if (!supplierPrefix || !uploadFileName) {
+		throw new Error("teardown exige prefixo de fornecedor e nome de arquivo");
+	}
 	const suppliers = await prisma.company.findMany({
-		where: { name: { startsWith: SUPPLIER_PREFIX } },
+		where: { name: { startsWith: supplierPrefix } },
 		select: { id: true },
 	});
 	const supplierIds = suppliers.map((s) => s.id);
 
 	const uploads = await prisma.uploadHistory.findMany({
 		where: {
-			fileName: UPLOAD_FILE_NAME,
+			fileName: uploadFileName,
 			uploadType: "CLIENT_REQUIREMENTS",
 			company: { name: CLIENT_NAME },
 		},
@@ -178,7 +189,7 @@ async function setup(prisma) {
 	}
 }
 
-module.exports = { teardown, SUPPLIER_PREFIX };
+module.exports = { teardown };
 
 if (require.main === module) {
 	const action = process.argv[2];

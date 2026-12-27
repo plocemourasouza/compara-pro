@@ -1,4 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
+
+// O spec remove o usuário que criou, inclusive quando falha no meio.
+let createdEmail = "";
+test.afterEach(() => {
+	if (!createdEmail) return;
+	execFileSync("node", ["e2e/helpers/remove-user.cjs", createdEmail], {
+		stdio: "pipe",
+	});
+	createdEmail = "";
+});
 
 // Fluxo de gestão de usuários: admin cria sem senha → usuário ativa no
 // primeiro acesso com o código (mostrado ao admin neste ambiente sem e-mail).
@@ -15,6 +26,7 @@ test("admin cria usuário e usuário ativa no primeiro acesso", async ({
 	// Criar usuário (sem senha; com telefone). Gestão de clientes vive na sessão
 	// do cliente — admin cria a partir de /client/usuarios (papel CLIENT implícito).
 	const email = `e2e-${Date.now()}@demo.com`;
+	createdEmail = email;
 	await page.goto("/client/usuarios/novo");
 	await expect(
 		page.getByRole("heading", { level: 1, name: /criar novo usuário/i }),

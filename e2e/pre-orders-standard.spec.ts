@@ -21,9 +21,9 @@ async function filterInReview(page: Page) {
 // Requisito novo (import-to-order): status "Pendente" → "Em análise" e
 // "Aprovar/Rejeitar" → painel de resposta com previsão de entrega.
 test.describe("pre-orders — lista → detalhe (itens) → ação", () => {
-	test("supplier: linha abre detalhe com itens e painel de resposta", async ({
-		page,
-	}) => {
+	test("supplier: linha abre detalhe com itens e painel de resposta", {
+		tag: "@cross-browser",
+	}, async ({ page }) => {
 		await page.goto("/auth/login");
 		await page.fill('input[name="email"]', "representante@demo.com");
 		await page.fill('input[name="password"]', "demo1234");
