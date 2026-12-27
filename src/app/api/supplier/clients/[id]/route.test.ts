@@ -59,7 +59,7 @@ function represents(...supplierIds: string[]) {
 const params = { params: Promise.resolve({ id: "client-1" }) };
 const url = "http://localhost/api/supplier/clients/client-1";
 
-function put(responsibleEmail: string) {
+function put(responsibleEmail: string, extra: Record<string, string> = {}) {
 	return PUT(
 		new Request(url, {
 			method: "PUT",
@@ -67,6 +67,7 @@ function put(responsibleEmail: string) {
 				name: "Loja Demo",
 				responsibleName: "Ana Lima",
 				responsibleEmail,
+				...extra,
 			}),
 		}),
 		params,
@@ -270,12 +271,9 @@ describe("/api/supplier/clients/[id] — a linha é da agência que a possui", (
 
 			expect(response.status).toBe(200);
 			expect(prismaMock.company.update).toHaveBeenCalledTimes(1);
-			// O login diferencia maiúsculas: o e-mail gravado fica como está.
-			expect(prismaMock.user.update).toHaveBeenCalledWith(
-				expect.objectContaining({
-					data: expect.objectContaining({ email: stored }),
-				}),
-			);
+			// O usuário é do comprador: a agência não regrava nome, telefone nem
+			// e-mail dele.
+			expect(prismaMock.user.update).not.toHaveBeenCalled();
 		},
 	);
 
@@ -297,6 +295,80 @@ describe("/api/supplier/clients/[id] — a linha é da agência que a possui", (
 				data: expect.objectContaining({ email: "novo@loja.example" }),
 			}),
 		);
+	});
+
+	const CNPJ = "11222333000181";
+	const OTHER_CNPJ = "45723174000110";
+
+	function clientHasCnpj(cnpj: string | null) {
+		prismaMock.company.findUnique.mockResolvedValue({
+			id: "client-1",
+			type: "CLIENT",
+			name: "Loja Demo",
+			cnpj,
+		} as never);
+		prismaMock.company.findFirst.mockResolvedValue(null);
+	}
+
+	// Com o CNPJ livre, a agência recriaria o comprador como "cliente novo" e
+	// receberia o código de ativação de uma empresa com a identidade dele.
+	it.each([
+		["trocar", OTHER_CNPJ],
+		["apagar", ""],
+	])(
+		"a dona não pode %s o CNPJ já gravado e nada é salvo",
+		async (_l, cnpj) => {
+			vi.mocked(requireAuth).mockResolvedValue(owner as never);
+			clientHasCnpj(CNPJ);
+
+			const response = await put("ana@loja.example", { cnpj });
+
+			expect(response.status).toBe(403);
+			expect(await response.json()).toEqual({
+				error: "Para alterar o CNPJ do cliente, fale com o administrador.",
+			});
+			expectNothingSaved();
+		},
+	);
+
+	it.each([
+		["mantém o CNPJ gravado (com máscara)", CNPJ, "11.222.333/0001-81"],
+		["preenche o CNPJ que faltava", null, CNPJ],
+	])("a dona %s", async (_l, stored, sent) => {
+		vi.mocked(requireAuth).mockResolvedValue(owner as never);
+		clientHasCnpj(stored);
+
+		expect((await put("ana@loja.example", { cnpj: sent })).status).toBe(200);
+		expect(prismaMock.company.update).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ cnpj: CNPJ }),
+			}),
+		);
+	});
+
+	it("o admin troca o CNPJ", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(admin as never);
+		clientHasCnpj(CNPJ);
+
+		expect((await put("ana@loja.example", { cnpj: OTHER_CNPJ })).status).toBe(
+			200,
+		);
+		expect(prismaMock.company.update).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ cnpj: OTHER_CNPJ }),
+			}),
+		);
+	});
+
+	it("o admin, sem trocar o e-mail, não o regrava", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(admin as never);
+
+		await calls.PUT();
+
+		// Uma troca concorrente do e-mail não é desfeita por este PUT.
+		const data = prismaMock.user.update.mock.calls[0]?.[0].data;
+		expect(data).toMatchObject({ name: "Ana Lima" });
+		expect(data).not.toHaveProperty("email");
 	});
 
 	it("empresa e contato são gravados na mesma transação", async () => {

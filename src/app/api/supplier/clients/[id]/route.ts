@@ -212,6 +212,14 @@ export async function PUT(
 
 		const cnpjDigits = data.cnpj ? masks.removeNonDigits(data.cnpj) : "";
 		const cnpj = cnpjDigits.length === 14 ? cnpjDigits : null;
+		// O CNPJ gravado é a identidade do comprador: liberado, a agência o
+		// recriaria como "cliente novo" e receberia o código de ativação.
+		if (user.area !== "ADMIN" && target.cnpj && cnpj !== target.cnpj) {
+			return NextResponse.json(
+				{ error: "Para alterar o CNPJ do cliente, fale com o administrador." },
+				{ status: 403 },
+			);
+		}
 		if (cnpj) {
 			const clash = await prisma.company.findFirst({
 				where: { cnpj, id: { not: id } },
@@ -291,12 +299,15 @@ export async function PUT(
 				},
 				select: { id: true, name: true },
 			});
-			if (contact) {
+			// O usuário é do comprador: só o admin regrava nome, telefone e e-mail
+			// dele. E-mail não trocado não é escrito, para não desfazer uma troca
+			// concorrente.
+			if (contact && !isAgency) {
 				await tx.user.update({
 					where: { id: contact.id },
 					data: {
 						name: data.responsibleName,
-						email: emailChanged ? respEmail : contact.email,
+						...(emailChanged ? { email: respEmail } : {}),
 						phone: respPhone,
 					},
 				});

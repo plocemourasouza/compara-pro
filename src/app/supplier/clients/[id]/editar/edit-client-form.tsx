@@ -43,12 +43,15 @@ interface EditClientFormProps {
 	defaultValues: FormValues;
 	/** Só o administrador troca o e-mail de acesso do cliente. */
 	canEditEmail: boolean;
+	/** CNPJ já gravado só muda pelo administrador. */
+	canEditCnpj: boolean;
 }
 
 export default function EditClientForm({
 	clientId,
 	defaultValues,
 	canEditEmail,
+	canEditCnpj,
 }: EditClientFormProps) {
 	const router = useRouter();
 	const form = useForm<FormValues>({
@@ -167,7 +170,9 @@ export default function EditClientForm({
 													mask="cnpj"
 													placeholder="00.000.000/0000-00"
 													value={field.value ?? ""}
+													readOnly={!canEditCnpj}
 													onChange={(v) => {
+														if (!canEditCnpj) return;
 														field.onChange(v);
 														runCnpjLookup(v);
 													}}
@@ -177,6 +182,11 @@ export default function EditClientForm({
 												<Loader2 className="absolute right-3 top-2.5 h-4 w-4 animate-spin text-muted-foreground" />
 											)}
 										</div>
+										{!canEditCnpj && (
+											<FormDescription>
+												Para alterar o CNPJ, fale com o administrador.
+											</FormDescription>
+										)}
 										<FormMessage />
 									</FormItem>
 								)}

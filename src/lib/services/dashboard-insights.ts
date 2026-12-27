@@ -686,25 +686,38 @@ async function buildRepresentativeInsights(
 			// Outra agência do mesmo fornecedor tem a própria carteira.
 			...(representativeCompanyId ? { representativeCompanyId } : {}),
 		},
-		distinct: ["clientCompanyId"],
-		select: { clientCompanyId: true },
+		select: { supplierCompanyId: true, clientCompanyId: true },
 	});
-	const portfolioClientIds = portfolio.map((row) => row.clientCompanyId);
+	const clientsBySupplier = new Map<string, string[]>();
+	for (const row of portfolio) {
+		const clients = clientsBySupplier.get(row.supplierCompanyId) ?? [];
+		clients.push(row.clientCompanyId);
+		clientsBySupplier.set(row.supplierCompanyId, clients);
+	}
+	const portfolioClientIds = [
+		...new Set(portfolio.map((row) => row.clientCompanyId)),
+	];
 	const demandWhere: Prisma.UploadedProductWhereInput = {
 		upload: {
 			uploadType: "CLIENT_REQUIREMENTS",
 			companyId: { in: portfolioClientIds },
 		},
 	};
-	const matchReach: Prisma.ComparisonMatchWhereInput = {
-		supplierMatches: {
-			some: { supplierCompanyId: { in: ids }, isActive: true },
-		},
-		// O fornecedor pode ter compradores de outra agência.
-		...(representativeCompanyId
-			? { comparison: { clientId: { in: portfolioClientIds } } }
-			: {}),
-	};
+	// Para a agência vale o par fornecedor×cliente da própria carteira: o mesmo
+	// comprador pode ser dela por um fornecedor e de outra agência por outro.
+	// Sem carteira, o OR vazio não casa com nenhum match.
+	const matchReach: Prisma.ComparisonMatchWhereInput = representativeCompanyId
+		? {
+				OR: [...clientsBySupplier].map(([supplierCompanyId, clientIds]) => ({
+					supplierMatches: { some: { supplierCompanyId, isActive: true } },
+					comparison: { clientId: { in: clientIds } },
+				})),
+			}
+		: {
+				supplierMatches: {
+					some: { supplierCompanyId: { in: ids }, isActive: true },
+				},
+			};
 
 	const [
 		clientLists,

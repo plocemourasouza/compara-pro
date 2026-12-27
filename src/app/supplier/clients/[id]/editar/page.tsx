@@ -57,7 +57,9 @@ export default async function EditClientPage({
 	return (
 		<EditClientForm
 			clientId={id}
-			canEditEmail={user.area === "ADMIN"}
+			// Sem usuário de login, o e-mail é só o contato da empresa.
+			canEditEmail={user.area === "ADMIN" || !contact}
+			canEditCnpj={user.area === "ADMIN" || !client.cnpj}
 			defaultValues={{
 				name: client.name,
 				cnpj: client.cnpj ?? "",
