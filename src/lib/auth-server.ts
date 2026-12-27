@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { unstable_rethrow } from "next/navigation";
 import { areaOf } from "@/lib/area";
 import { verifyToken } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -40,6 +41,8 @@ export async function getCurrentUser() {
 		const { deletedAt: _deletedAt, ...sessionUser } = user;
 		return { ...sessionUser, area };
 	} catch (error) {
+		// cookies() sinaliza rota dinâmica lançando: esse erro é do Next.
+		unstable_rethrow(error);
 		console.error("Get current user error:", error);
 		return null;
 	}

@@ -1,3 +1,5 @@
+import { DynamicServerError } from "next/dist/client/components/hooks-server-context";
+import { cookies } from "next/headers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prismaMock, resetPrismaMock } from "@/test/prisma-mock";
 
@@ -67,5 +69,25 @@ describe("getCurrentUser", () => {
 		);
 
 		expect(await getCurrentUser()).toBeNull();
+	});
+
+	it("deixa passar o sinal de rota dinâmica do Next sem logar", async () => {
+		const signal = new DynamicServerError("Route /perfil used `cookies`");
+		vi.mocked(cookies).mockRejectedValueOnce(signal);
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(getCurrentUser()).rejects.toBe(signal);
+		expect(log).not.toHaveBeenCalled();
+		log.mockRestore();
+	});
+
+	it("loga erro comum e devolve null", async () => {
+		const failure = new Error("banco fora do ar");
+		prismaMock.user.findUnique.mockRejectedValue(failure);
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(getCurrentUser()).resolves.toBeNull();
+		expect(log).toHaveBeenCalledWith("Get current user error:", failure);
+		log.mockRestore();
 	});
 });
