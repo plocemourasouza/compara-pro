@@ -26,10 +26,17 @@ export interface Parecer {
 	geradoEm: string;
 }
 
+const parecerCacheKey = (comparisonId: string) => `parecer:${comparisonId}`;
+
+/** Drops the cached parecer after its comparison changed (this instance only). */
+export function invalidateParecer(comparisonId: string): void {
+	cache.comparisons.delete(parecerCacheKey(comparisonId));
+}
+
 // biome-ignore lint/complexity/noStaticOnlyClass: intentional static service namespace
 export class ParecerService {
 	static async getOrGenerate(comparisonId: string): Promise<Parecer> {
-		const cacheKey = `parecer:${comparisonId}`;
+		const cacheKey = parecerCacheKey(comparisonId);
 		const cached = cache.comparisons.get(cacheKey) as Parecer | undefined;
 		if (cached) {
 			return cached;

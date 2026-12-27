@@ -3,18 +3,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findMany = vi.fn();
 const repFindFirst = vi.fn();
 const scFindFirst = vi.fn();
+const scFindMany = vi.fn();
 vi.mock("@/lib/db", () => ({
 	prisma: {
 		representativeSupplier: {
 			findMany: (...a: unknown[]) => findMany(...a),
 			findFirst: (...a: unknown[]) => repFindFirst(...a),
 		},
-		supplierClient: { findFirst: (...a: unknown[]) => scFindFirst(...a) },
+		supplierClient: {
+			findFirst: (...a: unknown[]) => scFindFirst(...a),
+			findMany: (...a: unknown[]) => scFindMany(...a),
+		},
 	},
 }));
 
 import {
 	canRevealCnpj,
+	getCarteiraSupplierIds,
 	getRepresentedSupplierIds,
 	ownsUploadCompany,
 	scopedCompanyFilter,
@@ -168,6 +173,7 @@ describe("canRevealCnpj (revelação por vínculo)", () => {
 			where: {
 				supplierCompanyId: { in: ["alfa"] },
 				clientCompanyId: "cliente1",
+				representativeCompanyId: "agency1",
 			},
 			select: { id: true },
 		});
@@ -182,6 +188,42 @@ describe("canRevealCnpj (revelação por vínculo)", () => {
 			"estranha",
 		);
 		expect(ok).toBe(false);
+	});
+
+	/** Fake da carteira: a linha de "cliente1" pertence à agency1. */
+	function arrangeCarteiraDaAgency1(representedByCaller: string[]) {
+		repFindFirst.mockResolvedValue(null);
+		findMany.mockResolvedValue(
+			representedByCaller.map((supplierCompanyId) => ({ supplierCompanyId })),
+		);
+		scFindFirst.mockImplementation(
+			async ({ where }: { where: { representativeCompanyId?: string } }) =>
+				where.representativeCompanyId === undefined ||
+				where.representativeCompanyId === "agency1"
+					? { id: "link1" }
+					: null,
+		);
+	}
+
+	const reveal = (agencyId: string) =>
+		canRevealCnpj(
+			{ id: "u1", area: "REPRESENTATIVE", company: { id: agencyId } },
+			"cliente1",
+		);
+
+	it("agência dona da linha revela o cliente", async () => {
+		arrangeCarteiraDaAgency1(["alfa"]);
+		expect(await reveal("agency1")).toBe(true);
+	});
+
+	it("outra agência do mesmo fornecedor NÃO revela cliente de linha alheia", async () => {
+		arrangeCarteiraDaAgency1(["alfa"]);
+		expect(await reveal("agency2")).toBe(false);
+	});
+
+	it("dona da linha sem vínculo atual NÃO revela o cliente", async () => {
+		arrangeCarteiraDaAgency1([]);
+		expect(await reveal("agency1")).toBe(false);
 	});
 
 	it("cliente revela fornecedor vinculado", async () => {
@@ -205,5 +247,40 @@ describe("canRevealCnpj (revelação por vínculo)", () => {
 			"pendente",
 		);
 		expect(ok).toBe(false);
+	});
+});
+
+describe("getCarteiraSupplierIds (negócio novo)", () => {
+	beforeEach(() => scFindMany.mockReset());
+
+	const row = (supplier: string, agency: string, linked: string[]) => ({
+		supplierCompanyId: supplier,
+		representativeCompanyId: agency,
+		supplier: {
+			representedByAgencies: linked.map((representativeCompanyId) => ({
+				representativeCompanyId,
+				supplierCompanyId: supplier,
+			})),
+		},
+	});
+
+	it("só fornecedores cuja agência da linha ainda os representa, numa consulta", async () => {
+		scFindMany.mockResolvedValue([
+			row("alfa", "agency-1", ["agency-1"]),
+			// Outra agência representa, mas não a que a linha nomeia.
+			row("beta", "agency-old", ["agency-2"]),
+			row("gama", "agency-old", []),
+		]);
+
+		expect(await getCarteiraSupplierIds("loja")).toEqual(["alfa"]);
+		expect(scFindMany).toHaveBeenCalledTimes(1);
+		expect(scFindMany).toHaveBeenCalledWith(
+			expect.objectContaining({ where: { clientCompanyId: "loja" } }),
+		);
+	});
+
+	it("sem empresa → [] e não consulta", async () => {
+		expect(await getCarteiraSupplierIds(undefined)).toEqual([]);
+		expect(scFindMany).not.toHaveBeenCalled();
 	});
 });

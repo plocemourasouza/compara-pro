@@ -95,7 +95,7 @@ export async function GET(request: NextRequest) {
 		// Contagem de Pedidos de cada agência, só para as presentes no resultado.
 		// Um fornecedor pode ter várias agências e cada Pedido é de uma só
 		// (`PreOrder.representativeId`). Como na lista de Pedidos da agência,
-		// contam os dos fornecedores que ela ainda representa.
+		// contam todos os dela, mesmo de fornecedor que deixou de representar.
 		const repIds = companies
 			.filter((c) => c.type === "REPRESENTATIVE")
 			.map((c) => c.id);
@@ -109,30 +109,13 @@ export async function GET(request: NextRequest) {
 			});
 
 			const supplierIds = [...new Set(links.map((l) => l.supplierCompanyId))];
-			const grouped =
-				supplierIds.length > 0
-					? await prisma.preOrder.groupBy({
-							by: ["representativeId", "supplierId"],
-							where: {
-								representativeId: { in: repIds },
-								supplierId: { in: supplierIds },
-								deletedAt: null,
-							},
-							_count: { _all: true },
-						})
-					: [];
-			const represented = new Set(
-				links.map((l) => `${l.representativeCompanyId}:${l.supplierCompanyId}`),
-			);
+			const grouped = await prisma.preOrder.groupBy({
+				by: ["representativeId"],
+				where: { representativeId: { in: repIds }, deletedAt: null },
+				_count: { _all: true },
+			});
 			for (const group of grouped) {
-				if (!represented.has(`${group.representativeId}:${group.supplierId}`)) {
-					continue;
-				}
-				preOrderCountByRep.set(
-					group.representativeId,
-					(preOrderCountByRep.get(group.representativeId) ?? 0) +
-						group._count._all,
-				);
+				preOrderCountByRep.set(group.representativeId, group._count._all);
 			}
 
 			// Listas de produtos enviadas (uploads SUPPLIER_PRODUCTS) pelos

@@ -84,10 +84,8 @@ describe("GET /api/pre-order/stats", () => {
 
 		await GET();
 
-		const scope = {
-			representativeId: "agency-1",
-			supplierId: { in: ["sup-1"] },
-		};
+		// Histórico: sem filtro por vínculo atual; o filtro de agência isola.
+		const scope = { representativeId: "agency-1" };
 		expect(groupBy.mock.calls[0]?.[0]?.where).toEqual(scope);
 		const itemsCall = prismaMock.preOrderItem.aggregate.mock.calls[0]?.[0];
 		expect(itemsCall?.where?.preOrder).toEqual({ ...scope, status: "PARTIAL" });

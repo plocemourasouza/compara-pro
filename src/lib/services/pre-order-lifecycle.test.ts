@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Prisma } from "@/generated/prisma";
 import { prismaMock, resetPrismaMock } from "@/test/prisma-mock";
 import { TransitionError } from "./pre-order-rules";
 
@@ -8,6 +9,9 @@ const notifyCompany = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("./pre-order-service", () => ({
 	PreOrderService: { notifyCompany },
 }));
+
+const sendNotificationEmail = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("@/lib/email/mailer", () => ({ sendNotificationEmail }));
 
 const {
 	respond,
@@ -69,6 +73,7 @@ function reasonsWrite() {
 beforeEach(() => {
 	resetPrismaMock();
 	notifyCompany.mockClear();
+	sendNotificationEmail.mockClear();
 });
 
 describe("respond", () => {
@@ -404,7 +409,37 @@ describe("respondMany", () => {
 		prismaMock.preOrder.updateManyAndReturn.mockResolvedValue(
 			updated.map(({ id }) => ({ id })) as never,
 		);
+		// One buyer user per client company.
+		prismaMock.user.findMany.mockResolvedValue(
+			rows.map((r) => ({
+				id: `user-${r.id}`,
+				email: `${r.id}@buyer.test`,
+				companyId: r.clientId,
+			})) as never,
+		);
+		prismaMock.notification.createMany.mockResolvedValue({
+			count: rows.length,
+		} as never);
 	}
+
+	function notificationRows() {
+		const call = prismaMock.notification.createMany.mock.calls[0]?.[0];
+		return (call?.data ?? []) as Prisma.NotificationCreateManyInput[];
+	}
+
+	const knownError = (code: string, sqlState?: string) =>
+		new Prisma.PrismaClientKnownRequestError("tx aborted", {
+			code,
+			clientVersion: "7",
+			meta: sqlState
+				? { driverAdapterError: { cause: { originalCode: sqlState } } }
+				: undefined,
+		});
+
+	const abortOnce = (error: Error) =>
+		prismaMock.$transaction.mockImplementationOnce((async () => {
+			throw error;
+		}) as never);
 
 	const CONFIRM = {
 		action: "CONFIRM",
@@ -429,7 +464,146 @@ describe("respondMany", () => {
 			where: { preOrderId: { in: ids }, deletedAt: null },
 			data: { status: "ACCEPTED" },
 		});
-		expect(notifyCompany).toHaveBeenCalledTimes(100);
+		expect(notificationRows()).toHaveLength(100);
+	});
+
+	it("locks the rows in id order before reading them", async () => {
+		arrangeBatch(orders(["a", "b", "c"]));
+
+		await respondMany(["c", "a", "b", "a"], OWNER, CONFIRM);
+
+		expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
+		const [strings, joined] = prismaMock.$queryRaw.mock.calls[0] as unknown as [
+			readonly string[],
+			Prisma.Sql,
+		];
+		const sql = strings.join("?").replace(/\s+/g, " ");
+		expect(sql).toContain('FROM "public"."pre_orders"');
+		expect(sql).toContain("ORDER BY id FOR UPDATE");
+		expect(joined.values).toEqual(["a", "b", "c"]);
+		expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+			prismaMock.preOrder.findMany.mock.invocationCallOrder[0] ?? 0,
+		);
+	});
+
+	it.each([
+		["a raw-query deadlock", () => knownError("P2010", "40P01")],
+		["a raw-query serialization failure", () => knownError("P2010", "40001")],
+		["a P2034 write conflict", () => knownError("P2034")],
+	])("retries the transaction once after %s", async (_name, make) => {
+		arrangeBatch(orders(["a", "b"]));
+		abortOnce(make());
+
+		await respondMany(["a", "b"], OWNER, CONFIRM);
+
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
+		expect(prismaMock.notification.createMany).toHaveBeenCalledTimes(1);
+	});
+
+	it("a second deadlock escapes, names no Pedido and notifies nobody", async () => {
+		arrangeBatch(orders(["a", "b"]));
+		const second = knownError("P2034");
+		abortOnce(knownError("P2010", "40P01"));
+		abortOnce(second);
+
+		const error = await respondMany(["a", "b"], OWNER, CONFIRM).catch(
+			(e: unknown) => e,
+		);
+
+		expect(error).toBe(second);
+		expect(failedPreOrderId(error)).toBeUndefined();
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
+		expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
+	});
+
+	it("does not retry any other database error", async () => {
+		arrangeBatch(orders(["a"]));
+		const other = knownError("P2010", "23505");
+		abortOnce(other);
+
+		await expect(respondMany(["a"], OWNER, CONFIRM)).rejects.toBe(other);
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+	});
+
+	it("writes every buyer notification in ONE statement, then one e-mail per Pedido", async () => {
+		arrangeBatch(orders(["a", "b"]));
+
+		await respondMany(["a", "b"], OWNER, { action: "REJECT", reason: "x" });
+
+		expect(prismaMock.user.findMany).toHaveBeenCalledTimes(1);
+		expect(prismaMock.user.findMany).toHaveBeenCalledWith({
+			where: {
+				companyId: { in: ["client-a", "client-b"] },
+				deletedAt: null,
+			},
+			select: { id: true, email: true, companyId: true },
+		});
+		expect(prismaMock.notification.createMany).toHaveBeenCalledTimes(1);
+		expect(notificationRows()).toEqual(
+			["a", "b"].map((id) => ({
+				userId: `user-${id}`,
+				type: "PRE_ORDER_REJECTED",
+				title: "Pedido recusado",
+				message: "Fornecedor X — x",
+				metadata: JSON.stringify({ preOrderId: id }),
+			})),
+		);
+		expect(notifyCompany).not.toHaveBeenCalled();
+		expect(sendNotificationEmail.mock.calls).toEqual(
+			["a", "b"].map((id) => [
+				{
+					to: [`${id}@buyer.test`],
+					subject: "Pedido recusado",
+					message: "Fornecedor X — x",
+				},
+			]),
+		);
+	});
+
+	it("stops e-mailing after 3 consecutive failures and logs how many were skipped", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		arrangeBatch(orders(["a", "b", "c", "d", "e"]));
+		sendNotificationEmail
+			.mockResolvedValueOnce(false as never)
+			.mockRejectedValueOnce(new Error("smtp down"))
+			.mockResolvedValueOnce(false as never);
+
+		await respondMany(["a", "b", "c", "d", "e"], OWNER, CONFIRM);
+
+		expect(sendNotificationEmail).toHaveBeenCalledTimes(3);
+		expect(log).toHaveBeenCalledWith(
+			"Notification e-mails aborted:",
+			JSON.stringify({ consecutiveFailures: 3, skipped: 2 }),
+		);
+		expect(JSON.stringify(log.mock.calls)).not.toContain("@buyer.test");
+		log.mockRestore();
+	});
+
+	it("a delivered e-mail resets the failure count", async () => {
+		const ids = ["a", "b", "c", "d", "e", "f"];
+		arrangeBatch(orders(ids));
+		for (const result of [false, false, undefined, false, false, undefined]) {
+			sendNotificationEmail.mockResolvedValueOnce(result as never);
+		}
+
+		await respondMany(ids, OWNER, CONFIRM);
+
+		expect(sendNotificationEmail).toHaveBeenCalledTimes(6);
+	});
+
+	it("a notification failure does not fail the committed batch", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		arrangeBatch(orders(["a"]));
+		prismaMock.notification.createMany.mockRejectedValue(new Error("down"));
+
+		await expect(respondMany(["a"], OWNER, CONFIRM)).resolves.toBeUndefined();
+
+		expect(log).toHaveBeenCalledWith(
+			"Create notification error:",
+			expect.any(Error),
+		);
+		expect(sendNotificationEmail).not.toHaveBeenCalled();
+		log.mockRestore();
 	});
 
 	it("REJECT: one status write, items untouched", async () => {
@@ -452,7 +626,7 @@ describe("respondMany", () => {
 		expect(error).toBeInstanceOf(TransitionError);
 		expect(failedPreOrderId(error)).toBe("b");
 		expect(prismaMock.preOrderItem.updateMany).not.toHaveBeenCalled();
-		expect(notifyCompany).not.toHaveBeenCalled();
+		expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
 	});
 
 	it("403 wins over 409 whatever the order of the ids", async () => {
@@ -483,7 +657,7 @@ describe("respondMany", () => {
 
 		expect(error).toBeInstanceOf(Error);
 		expect(failedPreOrderId(error)).toBeUndefined();
-		expect(notifyCompany).not.toHaveBeenCalled();
+		expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
 	});
 });
 

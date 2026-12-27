@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+	preOrderReadScopeWhere,
 	preOrderScopeWhere,
 	representativeOwnsPreOrder,
+	representativeReadsPreOrder,
+	representedCarteira,
 } from "./pre-order-scope";
 
 describe("preOrderScopeWhere", () => {
@@ -88,5 +91,59 @@ describe("representativeOwnsPreOrder", () => {
 				pedido,
 			),
 		).toBe(false);
+	});
+});
+
+describe("escopo de leitura (histórico)", () => {
+	const pedido = { representativeId: "agencia-1", supplierId: "alfa" };
+
+	it("REPRESENTATIVE lê todo Pedido da própria agência, sem exigir vínculo atual", () => {
+		expect(
+			preOrderReadScopeWhere(
+				{ representativeId: "agencia-1", supplierIds: [] },
+				"REPRESENTATIVE",
+			),
+		).toEqual({ representativeId: "agencia-1" });
+		const scope = { representativeId: "agencia-1", supplierIds: [] };
+		expect(representativeReadsPreOrder(scope, pedido)).toBe(true);
+		// Ler não é responder.
+		expect(representativeOwnsPreOrder(scope, pedido)).toBe(false);
+	});
+
+	it("outra agência, ou usuário sem agência, não lê", () => {
+		expect(
+			representativeReadsPreOrder(
+				{ representativeId: "agencia-2", supplierIds: ["alfa"] },
+				pedido,
+			),
+		).toBe(false);
+		expect(representativeReadsPreOrder({}, pedido)).toBe(false);
+		expect(preOrderReadScopeWhere({}, "REPRESENTATIVE")).toEqual({
+			representativeId: "",
+		});
+	});
+
+	it("CLIENT e ADMIN mantêm o mesmo recorte", () => {
+		expect(preOrderReadScopeWhere({ clientId: "c1" }, "CLIENT")).toEqual({
+			clientId: "c1",
+		});
+		expect(preOrderReadScopeWhere({}, "ADMIN")).toEqual({});
+		expect(preOrderScopeWhere({}, "ADMIN")).toEqual({});
+	});
+});
+
+describe("representedCarteira", () => {
+	it("só mantém linhas cuja agência ainda representa aquele fornecedor", () => {
+		const rows = [
+			{ supplierCompanyId: "alfa", representativeCompanyId: "a1" },
+			{ supplierCompanyId: "beta", representativeCompanyId: "a1" },
+		];
+		expect(
+			representedCarteira(rows, [
+				{ supplierCompanyId: "alfa", representativeCompanyId: "a1" },
+				// outra agência representa beta: não revalida a linha da a1
+				{ supplierCompanyId: "beta", representativeCompanyId: "a2" },
+			]),
+		).toEqual([rows[0]]);
 	});
 });

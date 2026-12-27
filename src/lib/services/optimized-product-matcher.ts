@@ -8,10 +8,12 @@ import type { Prisma } from "@/generated/prisma";
 import { cache, cached, PriceCompareCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { AppError, ErrorFactory } from "@/lib/errors";
+import { computeBestPriceTotal } from "./comparison-totals";
 import {
 	jaccardSimilarity,
 	normalizeString as normalizeStringUtil,
 } from "./matching-utils";
+import { representedCarteira } from "./pre-order-scope";
 
 function searchScopeKey(allowedSupplierIds?: string[]): string {
 	if (!allowedSupplierIds) return "unscoped";
@@ -108,6 +110,20 @@ export class OptimizedProductMatcher {
 	private static readonly BATCH_SIZE = 50;
 	private static readonly MAX_FUZZY_RESULTS = 10;
 
+	/** Buyers with a cached entry per comparison, so invalidation finds them all. */
+	private static readonly cachedBuyers = new Map<string, Set<string>>();
+
+	/** Cache key of one comparison as seen by one buyer. */
+	private static comparisonKey(comparisonId: string, clientId: string): string {
+		const buyers =
+			OptimizedProductMatcher.cachedBuyers.get(comparisonId) ?? new Set();
+		OptimizedProductMatcher.cachedBuyers.set(
+			comparisonId,
+			buyers.add(clientId),
+		);
+		return PriceCompareCache.keys.comparison(`${comparisonId}:${clientId}`);
+	}
+
 	/**
 	 * Return the latest comparison for the upload when it is still fresh,
 	 * otherwise compute a new one. Never creates a row when reusing.
@@ -124,11 +140,8 @@ export class OptimizedProductMatcher {
 		});
 
 		if (latest) {
-			const links = await prisma.supplierClient.findMany({
-				where: { clientCompanyId: clientId },
-				select: { supplierCompanyId: true },
-			});
-			const supplierIds = links.map((l) => l.supplierCompanyId);
+			const { supplierIds, latestRepresentationAt } =
+				await OptimizedProductMatcher.getActiveCarteira(clientId);
 			const [lists, linkAgg, productAgg, unlinkedOffer, changedOfferProduct] =
 				await Promise.all([
 					prisma.uploadHistory.aggregate({
@@ -177,7 +190,11 @@ export class OptimizedProductMatcher {
 				isComparisonFresh(
 					latest.createdAt,
 					lists._max.processedAt,
-					linkAgg._max.createdAt,
+					// An agency that resumes a supplier brings its offers back
+					// without moving the carteira row.
+					[linkAgg._max.createdAt, latestRepresentationAt]
+						.filter((at) => at !== null)
+						.sort((a, b) => b.getTime() - a.getTime())[0] ?? null,
 					productAgg._max.updatedAt,
 				)
 			) {
@@ -254,13 +271,12 @@ export class OptimizedProductMatcher {
 				(m) => m.matchType !== "NONE",
 			).length;
 			const unmatchedProducts = totalProducts - matchedProducts;
-			// Melhor preço × quantidade pedida; sem quantidade positiva conta 1
-			// (mesma regra do "Valor Total" da tela de comparação).
-			const bestPriceTotal = matches.reduce((sum, m) => {
-				const { quantity } = m.clientProduct;
-				const units = quantity && quantity > 0 ? quantity : 1;
-				return sum + (m.bestPrice ?? 0) * units;
-			}, 0);
+			const bestPriceTotal = computeBestPriceTotal(
+				matches.map((m) => ({
+					bestPrice: m.bestPrice,
+					quantity: m.clientProduct.quantity,
+				})),
+			);
 
 			// 5. Create comparison in transaction
 			const dbTransactionStart = performance.now();
@@ -289,7 +305,10 @@ export class OptimizedProductMatcher {
 				performance.now() - dbTransactionStart;
 
 			// 6. Cache the result
-			const cacheKey = PriceCompareCache.keys.comparison(comparison.id);
+			const cacheKey = OptimizedProductMatcher.comparisonKey(
+				comparison.id,
+				clientId,
+			);
 			cache.comparisons.set(
 				cacheKey,
 				{
@@ -384,16 +403,47 @@ export class OptimizedProductMatcher {
 	}
 
 	/**
+	 * Fornecedores da carteira cuja agência ainda os representa. Linha que
+	 * nomeia agência sem vínculo atual não gera negócio novo.
+	 */
+	private static async getActiveCarteira(clientId: string) {
+		const rows = await prisma.supplierClient.findMany({
+			where: { clientCompanyId: clientId },
+			select: { supplierCompanyId: true, representativeCompanyId: true },
+		});
+		const links = rows.length
+			? await prisma.representativeSupplier.findMany({
+					where: {
+						supplierCompanyId: { in: rows.map((r) => r.supplierCompanyId) },
+					},
+					select: {
+						supplierCompanyId: true,
+						representativeCompanyId: true,
+						createdAt: true,
+					},
+				})
+			: [];
+		const active = representedCarteira(links, rows);
+		return {
+			supplierIds: representedCarteira(rows, links).map(
+				(r) => r.supplierCompanyId,
+			),
+			latestRepresentationAt:
+				active
+					.map((l) => l.createdAt)
+					.filter(Boolean)
+					.sort((a, b) => b.getTime() - a.getTime())[0] ?? null,
+		};
+	}
+
+	/**
 	 * Produtos ativos apenas dos fornecedores na carteira do cliente.
 	 * Matching restrito à carteira: cliente sem fornecedores vinculados → [].
 	 */
 	private static async getCarteiraSupplierProducts(clientId: string) {
 		try {
-			const links = await prisma.supplierClient.findMany({
-				where: { clientCompanyId: clientId },
-				select: { supplierCompanyId: true },
-			});
-			const supplierIds = links.map((l) => l.supplierCompanyId);
+			const { supplierIds } =
+				await OptimizedProductMatcher.getActiveCarteira(clientId);
 			if (supplierIds.length === 0) return [];
 
 			const products = await prisma.product.findMany({
@@ -784,7 +834,8 @@ export class OptimizedProductMatcher {
 	 */
 	@cached(
 		cache.comparisons,
-		(comparisonId: string) => PriceCompareCache.keys.comparison(comparisonId),
+		(comparisonId: string, clientId: string) =>
+			OptimizedProductMatcher.comparisonKey(comparisonId, clientId),
 		15 * 60 * 1000,
 	)
 	static async getComparison(
@@ -1124,6 +1175,20 @@ export class OptimizedProductMatcher {
 			console.error("Search products error:", error);
 			throw ErrorFactory.database.recordNotFound("Products", query, requestId);
 		}
+	}
+
+	/** Drops the `getComparison` entries of one comparison (this instance only). */
+	static invalidateComparison(comparisonId: string): void {
+		// The key without a buyer too: nothing of this comparison may survive.
+		cache.comparisons.delete(PriceCompareCache.keys.comparison(comparisonId));
+		for (const clientId of OptimizedProductMatcher.cachedBuyers.get(
+			comparisonId,
+		) ?? []) {
+			cache.comparisons.delete(
+				PriceCompareCache.keys.comparison(`${comparisonId}:${clientId}`),
+			);
+		}
+		OptimizedProductMatcher.cachedBuyers.delete(comparisonId);
 	}
 
 	/**

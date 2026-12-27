@@ -86,7 +86,7 @@ export default function FornecedorDetailClient({
 		if (!supplier) return;
 		if (
 			!confirm(
-				`Deixar de representar ${supplier.name}? Os produtos não são apagados.`,
+				`Deixar de representar ${supplier.name}? Os Pedidos já recebidos continuam visíveis para a agência, os compradores deixam de receber as ofertas deste fornecedor e os produtos não são apagados. Para voltar a representar este fornecedor, será preciso pedir ao administrador. Pedidos em análise impedem esta ação.`,
 			)
 		)
 			return;

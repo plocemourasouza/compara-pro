@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getCarteiraSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 
@@ -33,15 +34,9 @@ export async function POST(request: Request) {
 			);
 		}
 
-		const alreadyLinked = await prisma.supplierClient.findUnique({
-			where: {
-				supplierCompanyId_clientCompanyId: {
-					supplierCompanyId,
-					clientCompanyId: companyId,
-				},
-			},
-		});
-		if (alreadyLinked) {
+		// Linha de carteira sem representante ativo não impede nova solicitação.
+		const activeIds = await getCarteiraSupplierIds(companyId);
+		if (activeIds.includes(supplierCompanyId)) {
 			return NextResponse.json(
 				{ error: "Você já está vinculado a este fornecedor." },
 				{ status: 409 },

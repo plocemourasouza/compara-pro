@@ -1,11 +1,24 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
-import type { PrismaClient } from "@/generated/prisma";
+import { Prisma, type PrismaClient } from "@/generated/prisma";
 import { fakeUser } from "@/test/auth-mock";
 import { prismaMock, resetPrismaMock } from "@/test/prisma-mock";
 
 vi.mock("@/lib/db", () => ({ prisma: prismaMock }));
+
+/** Work handed to Next's `after`: it runs only when a test calls it. */
+const deferred = vi.hoisted(() => [] as (() => Promise<void>)[]);
+vi.mock("next/server", async (importOriginal) => ({
+	...(await importOriginal<typeof import("next/server")>()),
+	after: (task: () => Promise<void>) => {
+		deferred.push(task);
+	},
+}));
+const sendNotificationEmail = vi.hoisted(() =>
+	vi.fn(async (): Promise<void> => undefined),
+);
+vi.mock("@/lib/email/mailer", () => ({ sendNotificationEmail }));
 
 const notifyCompany = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("@/lib/services/pre-order-service", () => ({
@@ -83,10 +96,18 @@ function arrangeDb() {
 	brokenItemWrite = false;
 	events = [];
 	for (const id of ["a", "b", "c"]) seed(id);
-	notifyCompany.mockImplementation(async () => {
+	prismaMock.user.findMany.mockImplementation((async (args: {
+		where: { companyId: { in: string[] } };
+	}) =>
+		args.where.companyId.in.map((companyId) => ({
+			id: `user-${companyId}`,
+			email: `${companyId}@buyer.test`,
+			companyId,
+		}))) as never);
+	prismaMock.notification.createMany.mockImplementation((async () => {
 		events.push("notify");
-		return undefined;
-	});
+		return { count: 1 };
+	}) as never);
 
 	for (const client of [prismaMock, txMock]) {
 		client.preOrder.findMany.mockImplementation((async (args: {
@@ -161,12 +182,13 @@ function expectNothingApplied() {
 	expect(statuses().filter((s) => s === "REJECTED")).toEqual([]);
 	expect(itemStatuses().filter((s) => s !== "PENDING")).toEqual([]);
 	expectNoGlobalWrites();
-	expect(notifyCompany).not.toHaveBeenCalled();
+	expect(prismaMock.notification.createMany).not.toHaveBeenCalled();
 }
 
 describe("POST /api/pre-order/bulk-action", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		deferred.length = 0;
 		arrangeDb();
 		vi.mocked(requireAuth).mockResolvedValue(
 			fakeUser("REPRESENTATIVE", "rep-1") as never,
@@ -193,8 +215,11 @@ describe("POST /api/pre-order/bulk-action", () => {
 			maxWait: 5_000,
 			timeout: 30_000,
 		});
-		expect(notifyCompany).toHaveBeenCalledTimes(3);
-		expect(events).toEqual(["commit", "notify", "notify", "notify"]);
+		expect(prismaMock.notification.createMany).toHaveBeenCalledTimes(1);
+		expect(
+			prismaMock.notification.createMany.mock.calls[0]?.[0]?.data,
+		).toHaveLength(3);
+		expect(events).toEqual(["commit", "notify"]);
 		expect(itemStatuses()).toEqual(["ACCEPTED", "ACCEPTED", "ACCEPTED"]);
 		expect(txMock.preOrder.updateManyAndReturn).toHaveBeenCalledTimes(1);
 		expect(txMock.preOrderItem.updateMany).toHaveBeenCalledTimes(1);
@@ -241,6 +266,56 @@ describe("POST /api/pre-order/bulk-action", () => {
 
 		expect(res.status).toBe(500);
 		expect(await res.json()).toEqual({ error: "Erro interno do servidor" });
+		expectNothingApplied();
+		log.mockRestore();
+	});
+
+	it("200: a committed batch stays 200 when notifying fails", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		prismaMock.notification.createMany.mockRejectedValue(new Error("down"));
+		const res = await approve(["a", "b"]);
+
+		expect(res.status).toBe(200);
+		expect((await res.json()).updatedCount).toBe(2);
+		log.mockRestore();
+	});
+
+	it("200: the response does not wait for the e-mails", async () => {
+		sendNotificationEmail.mockReturnValue(new Promise<void>(() => {}));
+
+		const res = await approve(["a", "b"]);
+
+		expect(res.status).toBe(200);
+		expect(sendNotificationEmail).not.toHaveBeenCalled();
+		expect(deferred).toHaveLength(1);
+		sendNotificationEmail.mockResolvedValue(undefined);
+	});
+
+	it("200: the deferred work sends one e-mail per Pedido and swallows failures", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		sendNotificationEmail.mockRejectedValueOnce(new Error("smtp down"));
+
+		const res = await approve(["a", "b"]);
+		expect(res.status).toBe(200);
+		await expect(deferred[0]?.()).resolves.toBeUndefined();
+
+		expect(sendNotificationEmail).toHaveBeenCalledTimes(2);
+		log.mockRestore();
+	});
+
+	it("500: a deadlock that repeats after the retry names no Pedido", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		prismaMock.$transaction.mockRejectedValue(
+			new Prisma.PrismaClientKnownRequestError("deadlock", {
+				code: "P2034",
+				clientVersion: "7",
+			}),
+		);
+		const res = await approve(["a", "b"]);
+
+		expect(res.status).toBe(500);
+		expect(await res.json()).toEqual({ error: "Erro interno do servidor" });
+		expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
 		expectNothingApplied();
 		log.mockRestore();
 	});

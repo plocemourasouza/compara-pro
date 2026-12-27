@@ -62,3 +62,40 @@ describe("OptimizedProductMatcher upload cache", () => {
 		expect(prismaMock.uploadHistory.findFirst).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("OptimizedProductMatcher comparison cache", () => {
+	beforeEach(() => {
+		resetPrismaMock();
+		OptimizedProductMatcher.invalidateCache("all");
+	});
+
+	it("does not serve buyer A's cached comparison to buyer B", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValueOnce({
+			id: "cmp-1",
+		} as never);
+		await OptimizedProductMatcher.getComparison("cmp-1", "buyer-a");
+
+		prismaMock.comparison.findFirst.mockResolvedValueOnce(null);
+		await expect(
+			OptimizedProductMatcher.getComparison("cmp-1", "buyer-b"),
+		).rejects.toMatchObject({ statusCode: 404 });
+		expect(prismaMock.comparison.findFirst).toHaveBeenCalledTimes(2);
+	});
+
+	it("invalidateComparison drops every buyer's entry of that comparison only", async () => {
+		prismaMock.comparison.findFirst.mockResolvedValue({ id: "x" } as never);
+		const read = async () => {
+			await OptimizedProductMatcher.getComparison("cmp-1", "buyer-a");
+			await OptimizedProductMatcher.getComparison("cmp-1", "buyer-b");
+			await OptimizedProductMatcher.getComparison("cmp-2", "buyer-a");
+		};
+		await read();
+		await read();
+		expect(prismaMock.comparison.findFirst).toHaveBeenCalledTimes(3);
+
+		OptimizedProductMatcher.invalidateComparison("cmp-1");
+		await read();
+
+		expect(prismaMock.comparison.findFirst).toHaveBeenCalledTimes(5);
+	});
+});

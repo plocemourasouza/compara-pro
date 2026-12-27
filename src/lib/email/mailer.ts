@@ -7,6 +7,9 @@ export function isEmailEnabled(): boolean {
 	return Boolean(process.env.RESEND_API_KEY);
 }
 
+/** Longest a caller waits for Resend; the SDK has no timeout of its own. */
+const SEND_TIMEOUT_MS = 5_000;
+
 function getClient(): Resend | null {
 	const key = process.env.RESEND_API_KEY;
 	return key ? new Resend(key) : null;
@@ -34,29 +37,55 @@ function renderEmail(title: string, message: string): string {
 
 /**
  * Best-effort transactional email. No-op when email is disabled (no API key) and
- * never throws — the in-app notification remains the source of truth.
+ * never throws — the in-app notification remains the source of truth. Resolves
+ * to `false` only when the provider itself failed (timeout, network, 429, 5xx),
+ * so a batch can stop insisting; a rejected message is not such a failure.
  */
 export async function sendNotificationEmail(params: {
 	to: string[];
 	subject: string;
 	message: string;
-}): Promise<void> {
+}): Promise<false | undefined> {
 	const client = getClient();
 	const recipients = params.to.filter(Boolean);
 	if (!client || recipients.length === 0) {
 		return;
 	}
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		await client.emails.send({
-			from: FROM,
-			to: recipients,
-			subject: params.subject,
-			html: renderEmail(params.subject, params.message),
+		const timeout = new Promise<"timeout">((resolve) => {
+			timer = setTimeout(resolve, SEND_TIMEOUT_MS, "timeout");
 		});
+		const result = await Promise.race([
+			client.emails.send({
+				from: FROM,
+				to: recipients,
+				subject: params.subject,
+				html: renderEmail(params.subject, params.message),
+			}),
+			timeout,
+		]);
+		// Resend reports API and network failures in `error`, without throwing.
+		// Its message may quote an address, so only the name and status are logged.
+		if (result === "timeout") {
+			console.error("Email send failed:", `timeout after ${SEND_TIMEOUT_MS}ms`);
+			return false;
+		}
+		if (result.error) {
+			const { name, statusCode } = result.error;
+			console.error("Email send failed:", `${name} (${statusCode})`);
+			if (statusCode === null || statusCode === 429 || statusCode >= 500) {
+				return false;
+			}
+		}
 	} catch (error) {
 		console.error(
 			"Email send failed:",
-			error instanceof Error ? error.message : "unknown",
+			error instanceof Error ? error.name : "unknown",
 		);
+		return false;
+	} finally {
+		clearTimeout(timer);
 	}
+	return undefined;
 }

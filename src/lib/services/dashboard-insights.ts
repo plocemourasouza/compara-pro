@@ -1,10 +1,12 @@
 import { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { calcItemSavings } from "@/lib/savings";
+import { preOrderReadScopeWhere } from "@/lib/services/pre-order-scope";
 
 /**
  * Builder único dos insights de dashboard, escopado por área. ADMIN vê tudo;
- * REPRESENTATIVE vê os fornecedores que representa; CLIENT vê a própria empresa.
+ * REPRESENTATIVE vê os próprios Pedidos e o portfólio dos fornecedores que
+ * representa hoje; CLIENT vê a própria empresa.
  * Os endpoints (/api/{admin,supplier,client}/dashboard/insights) são chamadores
  * finos: resolvem auth + escopo e delegam aqui. Uma só implementação de funil,
  * tendência, GMV, economia, matching, atenção e leaderboards.
@@ -276,12 +278,12 @@ function sumFinalizedSavings(
 }
 
 /** Barras de fornecedor: top N por valor finalizado, empilhados pelos 10 produtos
- * de maior valor. `supplierFilter` escopa por preOrder.supplierId (rep). */
+ * de maior valor. `orderFilter` recorta os Pedidos (rep). */
 async function buildSupplierBars(
-	supplierFilter?: Prisma.PreOrderWhereInput,
+	orderFilter?: Prisma.PreOrderWhereInput,
 ): Promise<SupplierBarDatum[]> {
 	const poItems = await prisma.preOrderItem.findMany({
-		where: supplierFilter ? { preOrder: supplierFilter } : undefined,
+		where: orderFilter ? { preOrder: orderFilter } : undefined,
 		select: {
 			totalPrice: true,
 			matchId: true,
@@ -664,19 +666,26 @@ async function buildRepresentativeInsights(
 	ids: string[],
 	representativeCompanyId?: string,
 ): Promise<DashboardInsights> {
-	if (ids.length === 0) return zeroedInsights();
+	// Sem fornecedores hoje, a agência ainda tem o histórico dos próprios Pedidos.
+	if (ids.length === 0 && !representativeCompanyId) return zeroedInsights();
 
 	const now = new Date();
 	const { windowStart, agingBefore } = trendWindow(now);
-	// O mesmo recorte da lista de Pedidos (preOrderScopeWhere).
-	const supplierWhere: Prisma.PreOrderWhereInput = {
-		supplierId: { in: ids },
-		...(representativeCompanyId
-			? { representativeId: representativeCompanyId }
-			: {}),
-	};
+	// Pedidos seguem o recorte de leitura (preOrderReadScopeWhere): os da própria
+	// agência. Sem agência (suporte do ADMIN), os dos fornecedores do escopo.
+	// Carteira, catálogo, envios e solicitações seguem os vínculos atuais (`ids`).
+	const orderWhere: Prisma.PreOrderWhereInput = representativeCompanyId
+		? preOrderReadScopeWhere(
+				{ representativeId: representativeCompanyId },
+				"REPRESENTATIVE",
+			)
+		: { supplierId: { in: ids } };
 	const portfolio = await prisma.supplierClient.findMany({
-		where: { supplierCompanyId: { in: ids } },
+		where: {
+			supplierCompanyId: { in: ids },
+			// Outra agência do mesmo fornecedor tem a própria carteira.
+			...(representativeCompanyId ? { representativeCompanyId } : {}),
+		},
 		distinct: ["clientCompanyId"],
 		select: { clientCompanyId: true },
 	});
@@ -733,26 +742,26 @@ async function buildRepresentativeInsights(
 		prisma.comparison.count({
 			where: { matches: { some: matchReach } },
 		}),
-		prisma.preOrder.count({ where: supplierWhere }),
+		prisma.preOrder.count({ where: orderWhere }),
 		prisma.preOrder.groupBy({
 			by: ["status"],
 			_count: { status: true },
-			where: supplierWhere,
+			where: orderWhere,
 		}),
 		prisma.preOrder.aggregate({
 			_sum: { totalAmount: true },
-			where: supplierWhere,
+			where: orderWhere,
 		}),
 		prisma.preOrder.aggregate({
 			_sum: { totalAmount: true },
-			where: { ...supplierWhere, status: "FINALIZED" },
+			where: { ...orderWhere, status: "FINALIZED" },
 		}),
 		prisma.preOrder.aggregate({
 			_sum: { totalAmount: true },
-			where: { ...supplierWhere, status: "ACTIVE" },
+			where: { ...orderWhere, status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.findMany({
-			where: confirmedItemsWhere(supplierWhere),
+			where: confirmedItemsWhere(orderWhere),
 			select: { baselinePrice: true, price: true, quantity: true },
 		}),
 		prisma.comparisonMatch.groupBy({
@@ -776,12 +785,12 @@ async function buildRepresentativeInsights(
 		prisma.preOrder.groupBy({
 			by: ["supplierId"],
 			_sum: { totalAmount: true },
-			where: { ...supplierWhere, status: "FINALIZED" },
+			where: { ...orderWhere, status: "FINALIZED" },
 		}),
 		prisma.preOrder.groupBy({
 			by: ["clientId"],
 			_sum: { totalAmount: true },
-			where: { ...supplierWhere, status: "FINALIZED" },
+			where: { ...orderWhere, status: "FINALIZED" },
 		}),
 		prisma.uploadHistory.count({ where: { companyId: { in: ids } } }),
 		prisma.uploadHistory.count({
@@ -796,7 +805,7 @@ async function buildRepresentativeInsights(
 			select: { uploadedAt: true, uploadType: true },
 		}),
 		prisma.preOrder.findMany({
-			where: { ...supplierWhere, createdAt: { gte: windowStart } },
+			where: { ...orderWhere, createdAt: { gte: windowStart } },
 			select: { createdAt: true },
 		}),
 		prisma.uploadHistory.groupBy({
@@ -816,16 +825,16 @@ async function buildRepresentativeInsights(
 		}),
 		prisma.preOrder.groupBy({
 			by: ["clientId"],
-			where: { ...supplierWhere, status: "ACTIVE" },
+			where: { ...orderWhere, status: "ACTIVE" },
 		}),
 		prisma.preOrder.groupBy({
 			by: ["supplierId"],
-			where: { ...supplierWhere, status: "ACTIVE" },
+			where: { ...orderWhere, status: "ACTIVE" },
 		}),
 		prisma.preOrderItem.count({
-			where: { preOrder: { ...supplierWhere, status: "ACTIVE" } },
+			where: { preOrder: { ...orderWhere, status: "ACTIVE" } },
 		}),
-		buildSupplierBars(supplierWhere),
+		buildSupplierBars(orderWhere),
 		prisma.uploadedProduct.count({ where: demandWhere }),
 		prisma.uploadedProduct.count({
 			where: {
@@ -839,7 +848,7 @@ async function buildRepresentativeInsights(
 				},
 			},
 		}),
-		fetchPartialAccepted(supplierWhere),
+		fetchPartialAccepted(orderWhere),
 	]);
 
 	const topSuppliersRaw = mergePartialTotals(

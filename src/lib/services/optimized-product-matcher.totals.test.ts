@@ -43,9 +43,11 @@ async function storedTotal(
 		id: "up-1",
 		products: items,
 	} as never);
-	prismaMock.supplierClient.findMany.mockResolvedValue([
-		{ supplierCompanyId: "sup-1" },
-	] as never);
+	const links = [
+		{ supplierCompanyId: "sup-1", representativeCompanyId: "agency-1" },
+	];
+	prismaMock.supplierClient.findMany.mockResolvedValue(links as never);
+	prismaMock.representativeSupplier.findMany.mockResolvedValue(links as never);
 	prismaMock.product.findMany.mockResolvedValue(offers as never);
 	prismaMock.$transaction.mockImplementation((async (
 		run: (tx: typeof prismaMock) => Promise<unknown>,

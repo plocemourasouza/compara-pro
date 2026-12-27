@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { scopedSupplierIds } from "@/lib/auth-scope";
+import type { ScopeUser } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { formatters, masks } from "@/lib/utils/masks";
+import { carteiraScopeWhere } from "../carteira-row";
 
 const editClientSchema = z.object({
 	name: z.string().min(2, "Informe o nome da empresa"),
@@ -24,14 +25,10 @@ const editClientSchema = z.object({
 	responsiblePhone: z.string().optional(),
 });
 
-/** Vínculos do cliente com os fornecedores representados (carteira). */
-async function carteiraLinks(supplierIds: string[], clientId: string) {
-	if (supplierIds.length === 0) return [];
+/** Linhas de carteira deste cliente que o usuário possui (admin: todas). */
+async function carteiraLinks(user: ScopeUser, clientId: string) {
 	return prisma.supplierClient.findMany({
-		where: {
-			supplierCompanyId: { in: supplierIds },
-			clientCompanyId: clientId,
-		},
+		where: { ...(await carteiraScopeWhere(user)), clientCompanyId: clientId },
 		include: { supplier: { select: { id: true, name: true } } },
 	});
 }
@@ -44,9 +41,7 @@ export async function GET(
 		const { id } = await params;
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
 		// ADMIN (suporte) enxerga a carteira de todos os fornecedores.
-		const supplierIds = await scopedSupplierIds(user);
-
-		const links = await carteiraLinks(supplierIds, id);
+		const links = await carteiraLinks(user, id);
 		if (links.length === 0 && user.area !== "ADMIN") {
 			return NextResponse.json(
 				{ error: "Cliente não está na sua carteira" },
@@ -136,10 +131,13 @@ export async function DELETE(
 	try {
 		const { id } = await params;
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
-		// ADMIN (suporte) pode remover vínculos de qualquer fornecedor.
-		const supplierIds = await scopedSupplierIds(user);
-
-		const links = await carteiraLinks(supplierIds, id);
+		// ADMIN (suporte) pode remover vínculos de qualquer fornecedor; a agência,
+		// só as próprias linhas.
+		const scope = await carteiraScopeWhere(user);
+		const links = await prisma.supplierClient.findMany({
+			where: { ...scope, clientCompanyId: id },
+			select: { id: true, supplierCompanyId: true },
+		});
 		if (links.length === 0) {
 			return NextResponse.json(
 				{ error: "Cliente não está na sua carteira" },
@@ -160,7 +158,7 @@ export async function DELETE(
 			);
 		}
 		await prisma.supplierClient.deleteMany({
-			where: { id: { in: toRemove.map((l) => l.id) } },
+			where: { ...scope, id: { in: toRemove.map((l) => l.id) } },
 		});
 		return NextResponse.json({ success: true });
 	} catch (error) {
@@ -187,8 +185,7 @@ export async function PUT(
 	try {
 		const { id } = await params;
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
-		const supplierIds = await scopedSupplierIds(user);
-		const links = await carteiraLinks(supplierIds, id);
+		const links = await carteiraLinks(user, id);
 		if (links.length === 0 && user.area !== "ADMIN") {
 			return NextResponse.json(
 				{ error: "Cliente não está na sua carteira" },

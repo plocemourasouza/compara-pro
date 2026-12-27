@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { representedCarteira } from "@/lib/services/pre-order-scope";
 
 /** Shape mínimo do usuário autenticado (subset de getCurrentUser). */
 export type ScopeUser = {
@@ -29,16 +30,35 @@ export function ownsUploadCompany(
 	return user.company?.id === uploadCompanyId;
 }
 
-/** Fornecedores com vínculo de carteira com este cliente. Sem empresa → []. */
+/**
+ * Fornecedores que podem oferecer negócio novo a este cliente: estão na
+ * carteira e a agência da linha ainda os representa. Sem empresa → [].
+ */
 export async function getCarteiraSupplierIds(
 	clientCompanyId: string | null | undefined,
 ): Promise<string[]> {
 	if (!clientCompanyId) return [];
-	const links = await prisma.supplierClient.findMany({
+	const rows = await prisma.supplierClient.findMany({
 		where: { clientCompanyId },
-		select: { supplierCompanyId: true },
+		select: {
+			supplierCompanyId: true,
+			representativeCompanyId: true,
+			supplier: {
+				select: {
+					representedByAgencies: {
+						select: {
+							representativeCompanyId: true,
+							supplierCompanyId: true,
+						},
+					},
+				},
+			},
+		},
 	});
-	return links.map((link) => link.supplierCompanyId);
+	return representedCarteira(
+		rows,
+		rows.flatMap((row) => row.supplier.representedByAgencies),
+	).map((row) => row.supplierCompanyId);
 }
 
 export async function getRepresentedSupplierIds(
@@ -86,7 +106,8 @@ export async function scopedCompanyFilter(
  *
  * - ADMIN: irrestrito (operador da plataforma).
  * - REPRESENTATIVE: fornecedor que a agência representa (`RepresentativeSupplier`)
- *   ou cliente na carteira de algum fornecedor representado (`SupplierClient`).
+ *   ou cliente numa linha de carteira (`SupplierClient`) que a própria agência
+ *   possui, de fornecedor que representa hoje.
  * - CLIENT: fornecedor com vínculo ativo (`SupplierClient`). Fornecedor apenas
  *   pendente/avulso (sem link) → false.
  *
@@ -117,6 +138,7 @@ export async function canRevealCnpj(
 			where: {
 				supplierCompanyId: { in: supplierIds },
 				clientCompanyId: targetCompanyId,
+				representativeCompanyId: myCompanyId,
 			},
 			select: { id: true },
 		});

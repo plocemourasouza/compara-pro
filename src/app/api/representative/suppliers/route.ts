@@ -40,6 +40,12 @@ export async function GET() {
 			return NextResponse.json({ suppliers: [] });
 		}
 
+		// Agência conta só as linhas de carteira que possui; ADMIN conta todas.
+		const carteiraCount =
+			user.area === "ADMIN"
+				? true
+				: { where: { representativeCompanyId: user.company?.id ?? "" } };
+
 		const [suppliers, catalogs] = await Promise.all([
 			prisma.company.findMany({
 				where: { id: { in: ids }, deletedAt: null },
@@ -55,7 +61,7 @@ export async function GET() {
 							products: {
 								where: { isActive: true, deletedAt: null },
 							},
-							carteiraClientes: true,
+							carteiraClientes: carteiraCount,
 						},
 					},
 				},
@@ -173,6 +179,8 @@ export async function POST(request: Request) {
 			});
 			// Representante não reivindica fornecedor de outra agência nem
 			// reescreve o cadastro. A edição de quem já representa é o PUT.
+			// Vale também para quem já representou: não há registro de quem encerrou
+			// o vínculo (a agência ou o admin), então só o admin revincula.
 			if (user.area !== "ADMIN" && !owns) {
 				return NextResponse.json(
 					{ error: "Fornecedor já cadastrado." },

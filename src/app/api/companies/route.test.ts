@@ -32,31 +32,12 @@ describe("GET /api/companies — Pedidos por agência", () => {
 			{ representativeCompanyId: "r2", supplierCompanyId: "s1" },
 		] as never);
 		uploadGroupBy.mockResolvedValue([]);
-		// s1 recebeu 3 Pedidos: 2 da agência r1 e 1 da r2. Os 5 de s9 são de um
-		// fornecedor que r1 deixou de representar.
-		preOrderGroupBy.mockImplementation((args: { by: string[] }) =>
-			Promise.resolve(
-				args.by.includes("representativeId")
-					? [
-							{
-								representativeId: "r1",
-								supplierId: "s1",
-								_count: { _all: 2 },
-							},
-							{
-								representativeId: "r2",
-								supplierId: "s1",
-								_count: { _all: 1 },
-							},
-							{
-								representativeId: "r1",
-								supplierId: "s9",
-								_count: { _all: 5 },
-							},
-						]
-					: [{ supplierId: "s1", _count: { _all: 3 } }],
-			),
-		);
+		// r1 tem 2 Pedidos de s1 e 5 de s9, fornecedor que deixou de representar
+		// (continuam no histórico dela); r2 tem 1 de s1.
+		preOrderGroupBy.mockResolvedValue([
+			{ representativeId: "r1", _count: { _all: 7 } },
+			{ representativeId: "r2", _count: { _all: 1 } },
+		]);
 	});
 
 	it("fornecedor compartilhado: cada agência conta só os próprios Pedidos", async () => {
@@ -68,7 +49,18 @@ describe("GET /api/companies — Pedidos por agência", () => {
 				c.preOrderCount,
 			]),
 		);
-		expect(counts).toEqual({ r1: 2, r2: 1 });
+		expect(counts).toEqual({ r1: 7, r2: 1 });
+	});
+
+	it("agência sem nenhum fornecedor hoje ainda conta os próprios Pedidos", async () => {
+		prismaMock.representativeSupplier.findMany.mockResolvedValue([] as never);
+
+		const body = await (await get()).json();
+
+		expect(body.companies).toMatchObject([
+			{ id: "r1", preOrderCount: 7, productListCount: 0 },
+			{ id: "r2", preOrderCount: 1, productListCount: 0 },
+		]);
 	});
 
 	it("consulta só os Pedidos das agências listadas, sem os excluídos", async () => {

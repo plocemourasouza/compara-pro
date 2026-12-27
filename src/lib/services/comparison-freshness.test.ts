@@ -69,9 +69,13 @@ describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
 			changedOfferProduct?: boolean;
 		} = {},
 	) {
-		prismaMock.supplierClient.findMany.mockResolvedValue([
-			{ supplierCompanyId: "sup-1" },
-		] as never);
+		const links = [
+			{ supplierCompanyId: "sup-1", representativeCompanyId: "agency-1" },
+		];
+		prismaMock.supplierClient.findMany.mockResolvedValue(links as never);
+		prismaMock.representativeSupplier.findMany.mockResolvedValue(
+			links as never,
+		);
 		prismaMock.uploadHistory.aggregate.mockResolvedValue({
 			_max: { processedAt: listAt },
 		} as never);
@@ -288,10 +292,14 @@ describe("OptimizedProductMatcher.getOrCreateCurrentComparison", () => {
 			id: "cmp-old",
 			createdAt: t("2026-12-14T12:00:00Z"),
 		} as never);
-		prismaMock.supplierClient.findMany.mockResolvedValue([
-			{ supplierCompanyId: "sup-1" },
-			{ supplierCompanyId: "sup-sem-oferta" },
-		] as never);
+		const links = ["sup-1", "sup-sem-oferta"].map((supplierCompanyId) => ({
+			supplierCompanyId,
+			representativeCompanyId: "agency-1",
+		}));
+		prismaMock.supplierClient.findMany.mockResolvedValue(links as never);
+		prismaMock.representativeSupplier.findMany.mockResolvedValue(
+			links as never,
+		);
 		prismaMock.uploadHistory.aggregate.mockResolvedValue({
 			_max: { processedAt: t("2026-12-14T10:00:00Z") },
 		} as never);

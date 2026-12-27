@@ -478,12 +478,89 @@ describe("buildDashboardInsights — representante: Pedidos só da própria agê
 		const wheres = preOrderWheres(prismaMock);
 		expect(wheres.length).toBeGreaterThanOrEqual(12);
 		for (const where of wheres) {
-			expect(where).toMatchObject({
-				supplierId: { in: ["s1"] },
-				representativeId: "agency-1",
-			});
+			expect(where).toMatchObject({ representativeId: "agency-1" });
+			expect(where).not.toHaveProperty("supplierId");
 		}
 	});
+
+	it("agência sem fornecedores hoje ainda vê o histórico; o portfólio fica vazio", async () => {
+		const { build, prismaMock } = await setupInsights();
+		(
+			prismaMock.preOrder.count as unknown as {
+				mockResolvedValue: (v: unknown) => void;
+			}
+		).mockResolvedValue(3);
+
+		const out = await build({
+			kind: "representative",
+			supplierCompanyIds: [],
+			representativeCompanyId: "agency-1",
+		});
+
+		expect(out.funnel.preOrdersCreated).toBe(3);
+		for (const where of preOrderWheres(prismaMock)) {
+			expect(where).toMatchObject({ representativeId: "agency-1" });
+		}
+		// Carteira, catálogo e solicitações seguem os vínculos atuais (nenhum).
+		expect(prismaMock.supplierClient.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					supplierCompanyId: { in: [] },
+					representativeCompanyId: "agency-1",
+				},
+			}),
+		);
+		expect(prismaMock.product.count).toHaveBeenCalledWith({
+			where: { companyId: { in: [] }, isActive: true, deletedAt: null },
+		});
+		expect(prismaMock.supplierLinkRequest.count).toHaveBeenCalledWith({
+			where: { supplierCompanyId: { in: [] }, status: "PENDING" },
+		});
+	});
+
+	it.each([
+		["agência dona", "agency-x", ["client-x"]],
+		["outra agência do mesmo fornecedor", "agency-y", []],
+		["suporte do ADMIN", undefined, ["client-x"]],
+	])(
+		"carteira e demanda contam só as linhas da agência: %s",
+		async (_label, representativeCompanyId, clientIds) => {
+			const { build, prismaMock } = await setupInsights();
+			(
+				prismaMock.supplierClient.findMany as unknown as Stub<{
+					where: { representativeCompanyId?: string };
+				}>
+			).mockImplementation((a) =>
+				Promise.resolve(
+					a.where.representativeCompanyId === undefined ||
+						a.where.representativeCompanyId === "agency-x"
+						? [{ clientCompanyId: "client-x" }]
+						: [],
+				),
+			);
+
+			await build({
+				kind: "representative",
+				supplierCompanyIds: ["s1"],
+				representativeCompanyId,
+			});
+
+			expect(prismaMock.uploadHistory.count).toHaveBeenCalledWith({
+				where: {
+					companyId: { in: clientIds },
+					uploadType: "CLIENT_REQUIREMENTS",
+				},
+			});
+			expect(prismaMock.uploadedProduct.count).toHaveBeenCalledWith({
+				where: {
+					upload: {
+						uploadType: "CLIENT_REQUIREMENTS",
+						companyId: { in: clientIds },
+					},
+				},
+			});
+		},
+	);
 
 	it("sem agência (suporte do ADMIN), os Pedidos de todas as agências entram", async () => {
 		const { build, prismaMock } = await setupInsights();

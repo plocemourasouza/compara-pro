@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { areaOf } from "@/lib/area";
 import { verifyToken } from "@/lib/auth";
@@ -101,8 +102,13 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 		}
 	}
 
-	// Legacy comparison logic with caching
-	const legacyCacheKey = `legacy_comparison:${user.companyId}`;
+	// Legacy comparison logic with caching. The supplier scope comes first and is
+	// part of both keys: a supplier that left it must not be served from cache.
+	const supplierIds = await getCarteiraSupplierIds(user.companyId);
+	const scopeKey = createHash("sha256")
+		.update(JSON.stringify([...supplierIds].sort()))
+		.digest("base64url");
+	const legacyCacheKey = `legacy_comparison:${user.companyId}:${scopeKey}`;
 	const cachedComparison = cache.comparisons.get(legacyCacheKey);
 
 	if (cachedComparison) {
@@ -161,8 +167,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 	}
 
 	// Cache supplier products lookup
-	const supplierIds = await getCarteiraSupplierIds(user.companyId);
-	const supplierCacheKey = `products:carteira:${user.companyId}`;
+	const supplierCacheKey = `products:carteira:${user.companyId}:${scopeKey}`;
 	interface CompareSupplierProduct {
 		id: string;
 		sku: string | null;

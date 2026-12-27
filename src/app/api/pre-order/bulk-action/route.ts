@@ -1,4 +1,4 @@
-import { type NextRequest, NextResponse } from "next/server";
+import { after, type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { requireAuth } from "@/lib/auth-server";
 import { lifecycleErrorResponse } from "@/lib/services/pre-order-http";
@@ -46,6 +46,8 @@ export async function POST(request: NextRequest) {
 						deliveryForecast: deliveryForecast as string,
 					}
 				: { action: "REJECT", reason: (notes as string).trim() },
+			// Os e-mails saem depois da resposta.
+			after,
 		);
 		const updatedCount = uniqueIds.length;
 

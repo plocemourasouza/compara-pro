@@ -35,7 +35,45 @@ describe("DELETE /api/representative/suppliers/[id] — Pedidos em análise", ()
 		prismaMock.representativeSupplier.findUnique.mockResolvedValue({
 			id: "link-1",
 		} as never);
+		prismaMock.$transaction.mockImplementation((async (
+			cb: (tx: typeof prismaMock) => Promise<unknown>,
+		) => cb(prismaMock)) as never);
 	});
+
+	it.each(["REPRESENTATIVE", "ADMIN"] as const)(
+		"%s: trava o vínculo, conta e apaga na mesma transação",
+		async (area) => {
+			vi.mocked(requireAuth).mockResolvedValue(
+				fakeUser(area, area === "ADMIN" ? undefined : "agency-1") as never,
+			);
+			const steps: string[] = [];
+			prismaMock.$transaction.mockImplementation((async (
+				cb: (tx: typeof prismaMock) => Promise<unknown>,
+			) => {
+				steps.push("begin");
+				const result = await cb(prismaMock);
+				steps.push("commit");
+				return result;
+			}) as never);
+			prismaMock.$queryRaw.mockImplementation(((sql: TemplateStringsArray) => {
+				steps.push(sql.join("?").includes("FOR UPDATE") ? "lock" : "raw");
+				return Promise.resolve([]);
+			}) as never);
+			prismaMock.preOrder.count.mockImplementation((() => {
+				steps.push("count");
+				return Promise.resolve(0);
+			}) as never);
+			const remove = (() => {
+				steps.push("delete");
+				return Promise.resolve({ count: 1 });
+			}) as never;
+			prismaMock.representativeSupplier.delete.mockImplementation(remove);
+			prismaMock.representativeSupplier.deleteMany.mockImplementation(remove);
+
+			expect((await unlink()).status).toBe(200);
+			expect(steps).toEqual(["begin", "lock", "count", "delete", "commit"]);
+		},
+	);
 
 	it("representante: não desvincula enquanto a agência tem Pedido em análise do fornecedor", async () => {
 		prismaMock.preOrder.count.mockResolvedValue(2);

@@ -13,6 +13,7 @@
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"test:watch": "vitest",
+		"test:db": "RUN_DB_INTEGRATION=1 vitest run src/lib/services/pre-order-lifecycle.db.test.ts",
 		"test:e2e": "playwright test",
 		"seed:demo": "node scripts/seed-demo.cjs",
 		"seed:full": "node scripts/seed-demo-full.cjs",

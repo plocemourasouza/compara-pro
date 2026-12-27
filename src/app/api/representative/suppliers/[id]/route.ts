@@ -62,9 +62,10 @@ export async function GET(_request: Request, { params }: RouteParams) {
 				where: {
 					supplierCompanyId: id,
 					// Representante vê só a sua carteira; admin vê toda.
-					...(user.area === "ADMIN" || !agencyId
+					// Sem agência, "" não casa com nenhuma linha.
+					...(user.area === "ADMIN"
 						? {}
-						: { representativeCompanyId: agencyId }),
+						: { representativeCompanyId: agencyId ?? "" }),
 				},
 				orderBy: { createdAt: "desc" },
 				select: {
@@ -227,15 +228,24 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 		const { id } = await params;
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
 
+		// Contagem e exclusão na mesma transação, com o vínculo travado: a criação
+		// de Pedido lê o vínculo com FOR SHARE, então nenhum Pedido novo entra
+		// entre a contagem e a exclusão.
 		if (user.area === "ADMIN") {
-			const openOrders = await prisma.preOrder.count({
-				where: { supplierId: id, status: "ACTIVE", deletedAt: null },
+			const blocked = await prisma.$transaction(async (tx) => {
+				await tx.$queryRaw`SELECT "id" FROM "representative_suppliers" WHERE "supplierCompanyId" = ${id} FOR UPDATE`;
+				const openOrders = await tx.preOrder.count({
+					where: { supplierId: id, status: "ACTIVE", deletedAt: null },
+				});
+				if (openOrders > 0) return true;
+				await tx.representativeSupplier.deleteMany({
+					where: { supplierCompanyId: id },
+				});
+				return false;
 			});
-			if (openOrders > 0) return openOrdersResponse();
-			await prisma.representativeSupplier.deleteMany({
-				where: { supplierCompanyId: id },
-			});
-			return NextResponse.json({ success: true });
+			return blocked
+				? openOrdersResponse()
+				: NextResponse.json({ success: true });
 		}
 
 		const agencyId = user.company?.id;
@@ -245,30 +255,37 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 				{ status: 400 },
 			);
 		}
-		const link = await prisma.representativeSupplier.findUnique({
-			where: {
-				representativeCompanyId_supplierCompanyId: {
-					representativeCompanyId: agencyId,
-					supplierCompanyId: id,
+		const outcome = await prisma.$transaction(async (tx) => {
+			await tx.$queryRaw`SELECT "id" FROM "representative_suppliers" WHERE "representativeCompanyId" = ${agencyId} AND "supplierCompanyId" = ${id} FOR UPDATE`;
+			const link = await tx.representativeSupplier.findUnique({
+				where: {
+					representativeCompanyId_supplierCompanyId: {
+						representativeCompanyId: agencyId,
+						supplierCompanyId: id,
+					},
 				},
-			},
+				select: { id: true },
+			});
+			if (!link) return "missing";
+			const openOrders = await tx.preOrder.count({
+				where: {
+					representativeId: agencyId,
+					supplierId: id,
+					status: "ACTIVE",
+					deletedAt: null,
+				},
+			});
+			if (openOrders > 0) return "blocked";
+			await tx.representativeSupplier.delete({ where: { id: link.id } });
+			return "removed";
 		});
-		if (!link) {
+		if (outcome === "missing") {
 			return NextResponse.json(
 				{ error: "Vínculo não encontrado" },
 				{ status: 404 },
 			);
 		}
-		const openOrders = await prisma.preOrder.count({
-			where: {
-				representativeId: agencyId,
-				supplierId: id,
-				status: "ACTIVE",
-				deletedAt: null,
-			},
-		});
-		if (openOrders > 0) return openOrdersResponse();
-		await prisma.representativeSupplier.delete({ where: { id: link.id } });
+		if (outcome === "blocked") return openOrdersResponse();
 		return NextResponse.json({ success: true });
 	} catch (error) {
 		if (error instanceof AuthError) {

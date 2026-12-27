@@ -94,6 +94,28 @@ describe("fornecedor representado: deixar de representar", () => {
 		);
 	});
 
+	it("a confirmação explica o que acontece com Pedidos e ofertas", async () => {
+		vi.stubGlobal(
+			"confirm",
+			vi.fn(() => false),
+		);
+		stubFetch(Response.json({ success: true }));
+
+		await clickUnlink();
+
+		const message = vi.mocked(window.confirm).mock.calls[0]?.[0];
+		expect(message).toContain(
+			"Os Pedidos já recebidos continuam visíveis para a agência",
+		);
+		expect(message).toContain(
+			"os compradores deixam de receber as ofertas deste fornecedor",
+		);
+		expect(message).toContain("Pedidos em análise impedem esta ação");
+		expect(message).toContain(
+			"Para voltar a representar este fornecedor, será preciso pedir ao administrador",
+		);
+	});
+
 	it("desvinculado: volta para a lista", async () => {
 		stubFetch(Response.json({ success: true }));
 

@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
-import { preOrderScopeWhere } from "@/lib/services/pre-order-scope";
+import { preOrderReadScopeWhere } from "@/lib/services/pre-order-scope";
 
 type Bucket = { count: number; value: number };
 
@@ -15,14 +14,9 @@ export async function GET() {
 			return NextResponse.json({ error: "Sem empresa" }, { status: 403 });
 		}
 
-		const supplierIds =
-			user.area === "REPRESENTATIVE"
-				? await getRepresentedSupplierIds(user)
-				: undefined;
-		const where = preOrderScopeWhere(
+		const where = preOrderReadScopeWhere(
 			{
 				clientId: user.company?.id ?? null,
-				supplierIds,
 				representativeId:
 					user.area === "REPRESENTATIVE" ? (user.company?.id ?? null) : null,
 			},

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCarteiraSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { formatters } from "@/lib/utils/masks";
@@ -11,7 +12,7 @@ export async function GET() {
 			return NextResponse.json({ linked: [], pending: [] });
 		}
 
-		const [links, pending] = await Promise.all([
+		const [links, pending, activeIds] = await Promise.all([
 			prisma.supplierClient.findMany({
 				where: { clientCompanyId: companyId },
 				orderBy: { createdAt: "desc" },
@@ -44,7 +45,9 @@ export async function GET() {
 					supplier: { select: { id: true, name: true, cnpj: true } },
 				},
 			}),
+			getCarteiraSupplierIds(companyId),
 		]);
+		const active = new Set(activeIds);
 
 		return NextResponse.json({
 			linked: links.map((l) => ({
@@ -55,6 +58,7 @@ export async function GET() {
 				state: l.supplier.state,
 				productCount: l.supplier._count.products,
 				since: l.createdAt,
+				withoutRepresentative: !active.has(l.supplier.id),
 			})),
 			pending: pending.map((r) => ({
 				requestId: r.id,

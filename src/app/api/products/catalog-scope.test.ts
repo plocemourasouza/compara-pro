@@ -11,6 +11,15 @@ vi.mock("@/lib/auth-server", () => ({
 const { getCurrentUser } = await import("@/lib/auth-server");
 const { GET } = await import("./route");
 
+/** `linked` = a agência da linha ainda representa o fornecedor. */
+function carteiraRow(supplierCompanyId: string, linked = true) {
+	const link = { representativeCompanyId: "agency-1", supplierCompanyId };
+	return {
+		...link,
+		supplier: { representedByAgencies: linked ? [link] : [] },
+	};
+}
+
 describe("GET /api/products", () => {
 	beforeEach(() => {
 		resetPrismaMock();
@@ -21,8 +30,9 @@ describe("GET /api/products", () => {
 			fakeUser("CLIENT", "client-1") as never,
 		);
 		prismaMock.supplierClient.findMany.mockResolvedValue([
-			{ supplierCompanyId: "s1" },
-			{ supplierCompanyId: "s2" },
+			carteiraRow("s1"),
+			carteiraRow("s2"),
+			carteiraRow("s3", false),
 		] as never);
 		prismaMock.product.findMany.mockResolvedValue([]);
 
@@ -46,7 +56,8 @@ describe("GET /api/products", () => {
 			fakeUser("CLIENT", "client-1") as never,
 		);
 		prismaMock.supplierClient.findMany.mockResolvedValue([
-			{ supplierCompanyId: "s1" },
+			carteiraRow("s1"),
+			carteiraRow("s9", false),
 		] as never);
 
 		const response = await GET(

@@ -1,9 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { acceptedAmount } from "@/lib/services/pre-order-rules";
-import { representativeOwnsPreOrder } from "@/lib/services/pre-order-scope";
+import { representativeReadsPreOrder } from "@/lib/services/pre-order-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -37,18 +36,19 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 		}
 
 		// Admin vê qualquer pedido; cliente só os da própria empresa;
-		// representante só os da própria agência (de fornecedores que representa).
+		// representante só os da própria agência — inclusive o histórico de
+		// fornecedor que deixou de representar (somente leitura).
 		if (user.area === "CLIENT" && preOrder.clientId !== user.company?.id) {
 			return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 		}
-		if (user.area === "REPRESENTATIVE") {
-			const scope = {
-				representativeId: user.company?.id ?? null,
-				supplierIds: await getRepresentedSupplierIds(user),
-			};
-			if (!representativeOwnsPreOrder(scope, preOrder)) {
-				return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
-			}
+		if (
+			user.area === "REPRESENTATIVE" &&
+			!representativeReadsPreOrder(
+				{ representativeId: user.company?.id },
+				preOrder,
+			)
+		) {
+			return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 		}
 
 		return NextResponse.json({

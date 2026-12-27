@@ -4,7 +4,8 @@ import { sendNotificationEmail } from "@/lib/email/mailer";
 import { PreOrderCreateError } from "@/lib/services/pre-order-rules";
 import {
 	type PreOrderScope,
-	preOrderScopeWhere,
+	preOrderReadScopeWhere,
+	representedCarteira,
 } from "@/lib/services/pre-order-scope";
 import type { CreatePreOrderBatchData } from "@/lib/validations/pre-order";
 
@@ -37,6 +38,35 @@ export class PreOrderService {
 			);
 		}
 
+		await PreOrderService.assertSuppliersRepresented(
+			data.groups.map((group) => group.supplierId),
+			clientId,
+		);
+
+		// Outside the transaction: one connection cannot load two relations at a
+		// time (pg deprecation), and nothing here is locked anyway.
+		type Group = CreatePreOrderBatchData["groups"][number];
+		const readMatches = (group: Group) =>
+			prisma.comparisonMatch.findMany({
+				where: {
+					id: { in: group.selectedMatches },
+					comparisonId: data.comparisonId,
+				},
+				include: {
+					supplierMatches: {
+						where: { supplierCompanyId: group.supplierId },
+					},
+					clientProduct: { select: { targetPrice: true } },
+				},
+			});
+		const groups: Array<{
+			group: Group;
+			matches: Awaited<ReturnType<typeof readMatches>>;
+		}> = [];
+		for (const group of data.groups) {
+			groups.push({ group, matches: await readMatches(group) });
+		}
+
 		const created = await prisma.$transaction(async (tx) => {
 			const results: Array<
 				PreOrderBatchSummary & {
@@ -45,20 +75,37 @@ export class PreOrderService {
 				}
 			> = [];
 
-			for (const group of data.groups) {
-				const matches = await tx.comparisonMatch.findMany({
-					where: {
-						id: { in: group.selectedMatches },
-						comparisonId: data.comparisonId,
-					},
-					include: {
-						supplierMatches: {
-							where: { supplierCompanyId: group.supplierId },
-						},
-						clientProduct: { select: { targetPrice: true } },
-					},
-				});
+			const buyer = await tx.company.findUnique({
+				where: { id: clientId },
+				select: { name: true },
+			});
 
+			// Representante herdado da carteira (fornecedor, cliente).
+			// Só a agência dona do Pedido o responde, e só enquanto representa o
+			// fornecedor: sem esse vínculo o Pedido nasceria sem ninguém para
+			// responder. FOR SHARE conflita com o FOR UPDATE do desvínculo: ou o
+			// Pedido é gravado antes (e barra o desvínculo) ou o vínculo já não
+			// existe quando é lido adiante.
+			// Travas em ordem de supplierId (a mesma do PUT do admin), qualquer que
+			// seja a ordem dos grupos: em ordens opostas haveria deadlock.
+			const carteiras = new Map<string, string>();
+			const supplierIds = data.groups.map((group) => group.supplierId);
+			for (const supplierId of [...new Set(supplierIds)].sort()) {
+				const carteira = await tx.supplierClient.findUnique({
+					where: {
+						supplierCompanyId_clientCompanyId: {
+							supplierCompanyId: supplierId,
+							clientCompanyId: clientId,
+						},
+					},
+					select: { representativeCompanyId: true },
+				});
+				if (!carteira) continue;
+				carteiras.set(supplierId, carteira.representativeCompanyId);
+				await tx.$queryRaw`SELECT "id" FROM "representative_suppliers" WHERE "representativeCompanyId" = ${carteira.representativeCompanyId} AND "supplierCompanyId" = ${supplierId} FOR SHARE`;
+			}
+
+			for (const { group, matches } of groups) {
 				let totalAmount = 0;
 				const items: Array<{
 					matchId: string;
@@ -90,29 +137,17 @@ export class PreOrderService {
 
 				if (items.length === 0) continue;
 
-				// Representante herdado da carteira (fornecedor, cliente).
-				const carteira = await tx.supplierClient.findUnique({
-					where: {
-						supplierCompanyId_clientCompanyId: {
-							supplierCompanyId: group.supplierId,
-							clientCompanyId: clientId,
-						},
-					},
-					select: { representativeCompanyId: true },
-				});
-				if (!carteira) {
+				const representativeId = carteiras.get(group.supplierId);
+				if (!representativeId) {
 					throw new PreOrderCreateError(
 						"Fornecedor sem vínculo de carteira com o cliente — pedido exige representante",
 					);
 				}
 
-				// Só a agência dona do Pedido o responde, e só enquanto representa o
-				// fornecedor: sem esse vínculo o Pedido nasceria sem ninguém para
-				// responder.
 				const representation = await tx.representativeSupplier.findUnique({
 					where: {
 						representativeCompanyId_supplierCompanyId: {
-							representativeCompanyId: carteira.representativeCompanyId,
+							representativeCompanyId: representativeId,
 							supplierCompanyId: group.supplierId,
 						},
 					},
@@ -129,16 +164,14 @@ export class PreOrderService {
 						comparisonId: data.comparisonId,
 						clientId,
 						supplierId: group.supplierId,
-						representativeId: carteira.representativeCompanyId,
+						representativeId,
 						status: "ACTIVE",
 						totalAmount,
 						notes: data.notes,
 						items: { create: items },
 					},
-					include: {
-						client: { select: { name: true } },
-						supplier: { select: { name: true } },
-					},
+					// Uma relação só: duas seriam lidas em paralelo nesta conexão.
+					include: { supplier: { select: { name: true } } },
 				});
 
 				results.push({
@@ -147,8 +180,8 @@ export class PreOrderService {
 					supplierName: preOrder.supplier.name,
 					itemCount: items.length,
 					totalAmount: Math.round(totalAmount * 100) / 100,
-					clientName: preOrder.client.name,
-					representativeId: carteira.representativeCompanyId,
+					clientName: buyer?.name ?? "",
+					representativeId,
 				});
 			}
 
@@ -172,6 +205,43 @@ export class PreOrderService {
 
 		return created.map(
 			({ clientName: _c, representativeId: _r, ...summary }) => summary,
+		);
+	}
+
+	/**
+	 * Falha antes da transação, nomeando os fornecedores sem agência ativa, para
+	 * o comprador tirar esses itens e reenviar o restante.
+	 */
+	private static async assertSuppliersRepresented(
+		supplierIds: string[],
+		clientId: string,
+	) {
+		const [carteira, links] = await Promise.all([
+			prisma.supplierClient.findMany({
+				where: {
+					clientCompanyId: clientId,
+					supplierCompanyId: { in: supplierIds },
+				},
+				select: { supplierCompanyId: true, representativeCompanyId: true },
+			}),
+			prisma.representativeSupplier.findMany({
+				where: { supplierCompanyId: { in: supplierIds } },
+				select: { supplierCompanyId: true, representativeCompanyId: true },
+			}),
+		]);
+		const represented = new Set(
+			representedCarteira(carteira, links).map((r) => r.supplierCompanyId),
+		);
+		const missing = supplierIds.filter((id) => !represented.has(id));
+		if (missing.length === 0) return;
+
+		const suppliers = await prisma.company.findMany({
+			where: { id: { in: missing }, type: "SUPPLIER" },
+			select: { name: true },
+		});
+		const names = suppliers.map((s) => s.name).join(", ");
+		throw new PreOrderCreateError(
+			`Sem representante ativo na sua carteira para: ${names || "fornecedor não identificado"}. Remova os itens desse fornecedor e envie o pedido novamente.`,
 		);
 	}
 
@@ -293,7 +363,7 @@ export class PreOrderService {
 		limit: number = 10,
 	) {
 		try {
-			const where = preOrderScopeWhere(scope, role);
+			const where = preOrderReadScopeWhere(scope, role);
 
 			const [preOrders, total] = await Promise.all([
 				prisma.preOrder.findMany({

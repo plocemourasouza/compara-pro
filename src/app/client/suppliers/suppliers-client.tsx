@@ -39,6 +39,7 @@ interface LinkedSupplier {
 	state: string | null;
 	productCount: number;
 	since: string;
+	withoutRepresentative: boolean;
 }
 interface PendingSupplier {
 	requestId: string;
@@ -111,7 +112,8 @@ export default function SuppliersClient() {
 						Meus Fornecedores
 					</h1>
 					<p className="text-muted-foreground">
-						Fornecedores da sua carteira — só eles entram nas comparações.
+						Fornecedores da sua carteira — entram nas comparações os que têm
+						representante ativo.
 					</p>
 				</div>
 				<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -231,7 +233,12 @@ export default function SuppliersClient() {
 											</p>
 										)}
 									</div>
-									<Badge variant="outline">{s.productCount} produtos</Badge>
+									<div className="flex items-center gap-2">
+										{s.withoutRepresentative && (
+											<Badge variant="secondary">Sem representante ativo</Badge>
+										)}
+										<Badge variant="outline">{s.productCount} produtos</Badge>
+									</div>
 								</li>
 							))}
 						</ul>

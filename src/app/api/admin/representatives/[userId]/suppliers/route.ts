@@ -92,48 +92,55 @@ export async function PUT(request: Request, { params }: RouteParams) {
 
 		// Só a agência dona responde um Pedido, e só enquanto representa o
 		// fornecedor: tirá-lo dela com Pedido em análise o deixaria sem resposta.
-		const removed = await prisma.representativeSupplier.findMany({
-			where: {
-				representativeCompanyId: agencyId,
-				supplierCompanyId: { notIn: keep },
-			},
-			select: { supplierCompanyId: true },
-		});
-		if (removed.length > 0) {
-			const openOrders = await prisma.preOrder.count({
-				where: {
-					representativeId: agencyId,
-					supplierId: { in: removed.map((link) => link.supplierCompanyId) },
-					status: "ACTIVE",
-					deletedAt: null,
-				},
-			});
-			if (openOrders > 0) {
-				return NextResponse.json(
-					{
-						error:
-							"Há pedidos em análise de fornecedores que seriam desvinculados. Eles precisam ser respondidos antes.",
-					},
-					{ status: 409 },
-				);
-			}
-		}
-
-		await prisma.$transaction([
-			prisma.representativeSupplier.deleteMany({
+		// Contagem e exclusão na mesma transação, com os vínculos da agência
+		// travados: a criação de Pedido lê o vínculo com FOR SHARE, na mesma ordem
+		// de supplierId (COLLATE "C" = ordenação do JavaScript).
+		const blocked = await prisma.$transaction(async (tx) => {
+			await tx.$queryRaw`SELECT "id" FROM "representative_suppliers" WHERE "representativeCompanyId" = ${agencyId} ORDER BY "supplierCompanyId" COLLATE "C" FOR UPDATE`;
+			const removed = await tx.representativeSupplier.findMany({
 				where: {
 					representativeCompanyId: agencyId,
 					supplierCompanyId: { notIn: keep },
 				},
-			}),
-			prisma.representativeSupplier.createMany({
+				select: { supplierCompanyId: true },
+			});
+			if (removed.length > 0) {
+				const removedIds = removed.map((link) => link.supplierCompanyId);
+				const openOrders = await tx.preOrder.count({
+					where: {
+						representativeId: agencyId,
+						supplierId: { in: removedIds },
+						status: "ACTIVE",
+						deletedAt: null,
+					},
+				});
+				if (openOrders > 0) return true;
+				// Apaga só o que foi contado.
+				await tx.representativeSupplier.deleteMany({
+					where: {
+						representativeCompanyId: agencyId,
+						supplierCompanyId: { in: removedIds },
+					},
+				});
+			}
+			await tx.representativeSupplier.createMany({
 				data: validIds.map((supplierCompanyId) => ({
 					representativeCompanyId: agencyId,
 					supplierCompanyId,
 				})),
 				skipDuplicates: true,
-			}),
-		]);
+			});
+			return false;
+		});
+		if (blocked) {
+			return NextResponse.json(
+				{
+					error:
+						"Há pedidos em análise de fornecedores que seriam desvinculados. Eles precisam ser respondidos antes.",
+				},
+				{ status: 409 },
+			);
+		}
 
 		return NextResponse.json({ success: true, linked: validIds });
 	} catch (error) {

@@ -200,7 +200,9 @@ export default function AddClientForm({
 						<CardDescription>
 							{result.userExisted
 								? "O usuário do cliente já existia e foi vinculado."
-								: "Envie o código de primeiro acesso ao contato do cliente."}
+								: result.code
+									? "Envie o código de primeiro acesso ao contato do cliente."
+									: "Cliente vinculado à carteira. Nenhum código de acesso foi gerado para este contato."}
 						</CardDescription>
 					</CardHeader>
 					{result.code && (

@@ -1,5 +1,6 @@
-import type { Prisma } from "@/generated/prisma";
+import { type NotificationType, Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
+import { sendNotificationEmail } from "@/lib/email/mailer";
 import { formatForecast } from "@/lib/pre-order-status";
 import type {
 	CancelPreOrderData,
@@ -43,6 +44,32 @@ const orderSelect = {
 	supplier: { select: { name: true } },
 	items: { where: { deletedAt: null }, select: { id: true } },
 } as const;
+
+/**
+ * What a batch reads per Pedido. ONE relation only: inside a transaction,
+ * sibling relations are queried in parallel on a single connection. A batch
+ * answer needs neither the items nor the buyer's name.
+ */
+const batchOrderSelect = {
+	id: true,
+	clientId: true,
+	supplierId: true,
+	representativeId: true,
+	status: true,
+	supplier: { select: { name: true } },
+} as const;
+
+type PlannableOrder = {
+	clientId: string;
+	supplierId: string;
+	representativeId: string;
+	status: PreOrderStatusValue;
+	supplier: { name: string };
+	items?: readonly { id: string }[];
+};
+
+/** Consecutive failures after which the rest of a batch is not e-mailed. */
+const MAX_CONSECUTIVE_EMAIL_FAILURES = 3;
 
 /** Marks which Pedido stopped a batch; the error keeps its class. */
 function withFailedId(error: unknown, preOrderId: string): unknown {
@@ -136,57 +163,96 @@ export type BatchRespondData = Exclude<
 	{ action: "PARTIAL" }
 >;
 
+/** SQLSTATE of a deadlock and of a serialization failure. */
+const RETRYABLE_SQLSTATES: readonly unknown[] = ["40P01", "40001"];
+
+/**
+ * Postgres aborted the transaction to break a conflict. With the pg driver
+ * adapter a model query reports P2034, while a raw query reports P2010 and
+ * keeps the SQLSTATE in `meta.driverAdapterError.cause.originalCode`.
+ */
+function isWriteConflict(error: unknown): boolean {
+	if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+	if (error.code === "P2034") return true;
+	const meta = error.meta as
+		| { driverAdapterError?: { cause?: { originalCode?: unknown } } }
+		| undefined;
+	return (
+		error.code === "P2010" &&
+		RETRYABLE_SQLSTATES.includes(meta?.driverAdapterError?.cause?.originalCode)
+	);
+}
+
+/** Runs the whole transaction again, once. It must have no outside effects. */
+async function retryOnceOnWriteConflict<T>(run: () => Promise<T>): Promise<T> {
+	try {
+		return await run();
+	} catch (error) {
+		if (!isWriteConflict(error)) throw error;
+		return run();
+	}
+}
+
+/** Runs a task later, e.g. Next's `after` (once the response is sent). */
+export type Scheduler = (task: () => Promise<void>) => void;
+
 /**
  * Same answer for several Pedidos, all-or-nothing: one transaction holds the
- * read and the writes, so any failure rolls the whole batch back. Set-based:
- * the number of statements does not grow with the number of Pedidos. A 403 or
- * 409 names the Pedido that stopped the batch; other errors name none. Buyers
- * are notified only after the commit.
+ * locks, the read and the writes, so any failure rolls the whole batch back.
+ * Set-based: the number of statements does not grow with the number of
+ * Pedidos. A 403 or 409 names the Pedido that stopped the batch; other errors
+ * name none. Buyers are notified only after the commit.
  */
 export async function respondMany(
 	preOrderIds: readonly string[],
 	scope: RepresentativeScope,
 	input: BatchRespondData,
+	schedule?: Scheduler,
 ): Promise<void> {
 	// Sorted so the Pedido named by an error does not depend on the request.
 	const ids = [...new Set(preOrderIds)].sort();
-	const plans = await prisma.$transaction(
-		async (tx) => {
-			const orders = await tx.preOrder.findMany({
-				where: { id: { in: ids } },
-				select: orderSelect,
-			});
-			assertBatchRespondable(orders, ids, scope);
-			const byId = new Map(orders.map((o) => [o.id, o]));
-			const planned = ids.map((id) =>
-				buildPlan(byId.get(id), id, scope, input),
-			);
-
-			// Returns the rows it changed, so a lost race can be named.
-			const updated = await tx.preOrder.updateManyAndReturn({
-				where: { id: { in: ids }, status: "ACTIVE" },
-				data: responseData(input, nextStatus("ACTIVE", input.action)),
-				select: { id: true },
-			});
-			if (updated.length !== ids.length) {
-				const done = new Set(updated.map((o) => o.id));
-				const error = new TransitionError("ACTIVE", input.action);
-				const lost = ids.find((id) => !done.has(id));
-				throw lost ? withFailedId(error, lost) : error;
-			}
-
-			if (input.action === "CONFIRM") {
-				await tx.preOrderItem.updateMany({
-					where: { preOrderId: { in: ids }, deletedAt: null },
-					data: { status: "ACCEPTED" },
+	const plans = await retryOnceOnWriteConflict(() =>
+		prisma.$transaction(
+			async (tx) => {
+				// Overlapping batches must take the row locks in the same order,
+				// or they deadlock: a set-based UPDATE guarantees none.
+				await tx.$queryRaw`SELECT id FROM "public"."pre_orders" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+				const orders = await tx.preOrder.findMany({
+					where: { id: { in: ids } },
+					select: batchOrderSelect,
 				});
-			}
-			return planned;
-		},
-		// Few statements, but each may touch many rows on a distant database.
-		{ maxWait: 5_000, timeout: 30_000 },
+				assertBatchRespondable(orders, ids, scope);
+				const byId = new Map(orders.map((o) => [o.id, o]));
+				const planned = ids.map((id) =>
+					buildPlan(byId.get(id), id, scope, input),
+				);
+
+				// Returns the rows it changed, so a lost race can be named.
+				const updated = await tx.preOrder.updateManyAndReturn({
+					where: { id: { in: ids }, status: "ACTIVE" },
+					data: responseData(input, nextStatus("ACTIVE", input.action)),
+					select: { id: true },
+				});
+				if (updated.length !== ids.length) {
+					const done = new Set(updated.map((o) => o.id));
+					const error = new TransitionError("ACTIVE", input.action);
+					const lost = ids.find((id) => !done.has(id));
+					throw lost ? withFailedId(error, lost) : error;
+				}
+
+				if (input.action === "CONFIRM") {
+					await tx.preOrderItem.updateMany({
+						where: { preOrderId: { in: ids }, deletedAt: null },
+						data: { status: "ACCEPTED" },
+					});
+				}
+				return planned;
+			},
+			// Few statements, but each may touch many rows on a distant database.
+			{ maxWait: 5_000, timeout: 30_000 },
+		),
 	);
-	for (const plan of plans) await notifyResponse(plan);
+	await notifyResponses(plans, schedule);
 }
 
 type ResponsePlan = ReturnType<typeof buildPlan>;
@@ -211,7 +277,7 @@ function readOrder(db: Prisma.TransactionClient, preOrderId: string) {
 
 /** The rules of one answer, shared by the single and the batch paths. */
 function buildPlan(
-	order: Awaited<ReturnType<typeof readOrder>> | undefined,
+	order: PlannableOrder | null | undefined,
 	preOrderId: string,
 	scope: RepresentativeScope,
 	input: RespondPreOrderData,
@@ -225,7 +291,7 @@ function buildPlan(
 		input.action === "REJECT" ? "REJECT" : input.action,
 	);
 
-	const itemIds = order.items.map((i) => i.id);
+	const itemIds = order.items?.map((i) => i.id) ?? [];
 	let rejectedCount = 0;
 	// Reasons of the not-fulfilled items as two parallel arrays, so they are
 	// written by ONE statement however many distinct reasons there are.
@@ -316,38 +382,121 @@ async function writeResponse(
 	}
 }
 
-async function notifyResponse({
+/** What the buyer is told about one answer. */
+function responseNotification({
 	preOrderId,
 	input,
 	order,
 	rejectedCount,
-}: ResponsePlan): Promise<void> {
+}: ResponsePlan): {
+	companyId: string;
+	type: NotificationType;
+	title: string;
+	message: string;
+	data: { preOrderId: string };
+} {
 	const supplierName = order.supplier.name;
-	const data = { preOrderId };
+	const base = { companyId: order.clientId, data: { preOrderId } };
 	if (input.action === "CONFIRM") {
-		await PreOrderService.notifyCompany(
-			order.clientId,
-			"PRE_ORDER_APPROVED",
-			"Pedido confirmado",
-			`${supplierName} — previsão de entrega ${formatForecast(input.deliveryForecast)}`,
-			data,
-		);
-	} else if (input.action === "PARTIAL") {
-		await PreOrderService.notifyCompany(
-			order.clientId,
-			"PRE_ORDER_PARTIAL",
-			"Pedido confirmado parcialmente",
-			`${supplierName} — previsão de entrega ${formatForecast(input.deliveryForecast)} · ${rejectedCount} ${rejectedCount === 1 ? "item não atendido" : "itens não atendidos"}`,
-			data,
-		);
-	} else {
-		await PreOrderService.notifyCompany(
-			order.clientId,
-			"PRE_ORDER_REJECTED",
-			"Pedido recusado",
-			`${supplierName} — ${input.reason}`,
-			data,
-		);
+		return {
+			...base,
+			type: "PRE_ORDER_APPROVED",
+			title: "Pedido confirmado",
+			message: `${supplierName} — previsão de entrega ${formatForecast(input.deliveryForecast)}`,
+		};
+	}
+	if (input.action === "PARTIAL") {
+		return {
+			...base,
+			type: "PRE_ORDER_PARTIAL",
+			title: "Pedido confirmado parcialmente",
+			message: `${supplierName} — previsão de entrega ${formatForecast(input.deliveryForecast)} · ${rejectedCount} ${rejectedCount === 1 ? "item não atendido" : "itens não atendidos"}`,
+		};
+	}
+	return {
+		...base,
+		type: "PRE_ORDER_REJECTED",
+		title: "Pedido recusado",
+		message: `${supplierName} — ${input.reason}`,
+	};
+}
+
+async function notifyResponse(plan: ResponsePlan): Promise<void> {
+	const { companyId, type, title, message, data } = responseNotification(plan);
+	await PreOrderService.notifyCompany(companyId, type, title, message, data);
+}
+
+/**
+ * Batch form of `notifyResponse`: one read of the buyers' users and ONE write
+ * of every notification, then one e-mail per Pedido, handed to `schedule` when
+ * given so the caller does not wait for them. Best-effort, because the answers
+ * are already committed.
+ */
+async function notifyResponses(
+	plans: readonly ResponsePlan[],
+	schedule?: Scheduler,
+): Promise<void> {
+	try {
+		const notifications = plans.map(responseNotification);
+		const users = await prisma.user.findMany({
+			where: {
+				companyId: { in: [...new Set(notifications.map((n) => n.companyId))] },
+				deletedAt: null,
+			},
+			select: { id: true, email: true, companyId: true },
+		});
+		const deliveries = notifications.map((notification) => ({
+			...notification,
+			users: users.filter((u) => u.companyId === notification.companyId),
+		}));
+
+		await prisma.notification.createMany({
+			data: deliveries.flatMap(({ users, type, title, message, data }) =>
+				users.map((user) => ({
+					userId: user.id,
+					type,
+					title,
+					message,
+					metadata: JSON.stringify(data),
+				})),
+			),
+		});
+
+		// No-op when e-mail is disabled. One at a time, to stay within the
+		// provider's rate limit. One failure does not stop the others, but a
+		// provider that keeps failing does: each hang costs a full timeout and
+		// the deferred work is cut at the route's maximum duration.
+		const sendEmails = async () => {
+			let failures = 0;
+			for (const [index, { users, title, message }] of deliveries.entries()) {
+				try {
+					const sent = await sendNotificationEmail({
+						to: users.map((u) => u.email),
+						subject: title,
+						message,
+					});
+					failures = sent === false ? failures + 1 : 0;
+				} catch (error) {
+					failures++;
+					console.error(
+						"Send notification e-mail error:",
+						error instanceof Error ? error.name : "unknown",
+					);
+				}
+				const skipped = deliveries.length - index - 1;
+				if (failures >= MAX_CONSECUTIVE_EMAIL_FAILURES && skipped > 0) {
+					console.error(
+						"Notification e-mails aborted:",
+						JSON.stringify({ consecutiveFailures: failures, skipped }),
+					);
+					break;
+				}
+			}
+		};
+		if (schedule) schedule(sendEmails);
+		else await sendEmails();
+	} catch (error) {
+		console.error("Create notification error:", error);
 	}
 }
 

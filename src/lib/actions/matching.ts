@@ -1,8 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getCarteiraSupplierIds } from "@/lib/auth-scope";
 import { requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { computeBestPriceTotal } from "@/lib/services/comparison-totals";
+import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
+import { invalidateParecer } from "@/lib/services/parecer-service";
 
 export async function createManualMatchAction(
 	comparisonId: string,
@@ -21,7 +25,7 @@ export async function createManualMatchAction(
 				id: comparisonId,
 				clientId: clientCompanyId,
 			},
-			select: { id: true, clientUploadId: true },
+			select: { id: true, clientUploadId: true, totalProducts: true },
 		});
 
 		if (!comparison) {
@@ -50,92 +54,131 @@ export async function createManualMatchAction(
 			return { error: "Item da comparação não encontrado" };
 		}
 
-		const carteira = await prisma.supplierClient.findFirst({
-			where: {
-				clientCompanyId,
-				supplierCompanyId: supplierProduct.companyId,
-			},
-			select: { id: true },
-		});
-		if (!carteira) {
+		// Na carteira e com a agência da linha ainda representando o fornecedor.
+		const carteiraSupplierIds = await getCarteiraSupplierIds(clientCompanyId);
+		if (!carteiraSupplierIds.includes(supplierProduct.companyId)) {
 			return { error: "Produto fora da sua carteira" };
 		}
 
-		// Verificar se já existe um match para este produto
-		const existingMatch = await prisma.comparisonMatch.findFirst({
-			where: {
-				comparisonId,
-				clientProductId,
-			},
-		});
+		// Match e totais mudam juntos. O lock na comparação serializa pareamentos
+		// concorrentes, para o recálculo nunca sobrescrever o de outro.
+		await prisma.$transaction(async (tx) => {
+			await tx.$queryRaw`SELECT "id" FROM "comparisons" WHERE "id" = ${comparisonId} FOR UPDATE`;
 
-		if (existingMatch) {
-			// Atualizar match existente
-			await prisma.comparisonMatch.update({
-				where: { id: existingMatch.id },
-				data: {
-					matchType: "MANUAL",
-					confidence: 1.0,
-				},
-			});
-
-			// Criar/atualizar supplier match
-			// Buscar supplier match existente
-			const existingSupplierMatch = await prisma.supplierMatch.findFirst({
+			// Verificar se já existe um match para este produto
+			const existingMatch = await tx.comparisonMatch.findFirst({
 				where: {
-					comparisonMatchId: existingMatch.id,
-					supplierCompanyId: supplierProduct.companyId,
-				},
-			});
-
-			if (existingSupplierMatch) {
-				// Atualizar supplier match existente
-				await prisma.supplierMatch.update({
-					where: { id: existingSupplierMatch.id },
-					data: {
-						supplierProductId,
-						price: supplierProduct.price ?? 0,
-						availableQuantity: supplierProduct.quantity || 0,
-						isActive: true,
-					},
-				});
-			} else {
-				// Criar novo supplier match
-				await prisma.supplierMatch.create({
-					data: {
-						comparisonMatchId: existingMatch.id,
-						supplierProductId,
-						supplierCompanyId: supplierProduct.companyId,
-						price: supplierProduct.price ?? 0,
-						availableQuantity: supplierProduct.quantity || 0,
-						isActive: true,
-					},
-				});
-			}
-		} else {
-			// Criar novo match
-			const _newMatch = await prisma.comparisonMatch.create({
-				data: {
 					comparisonId,
 					clientProductId,
-					productName: supplierProduct.name,
-					matchType: "MANUAL",
-					confidence: 1.0,
-					bestPrice: supplierProduct.price,
-					supplierMatches: {
-						create: [
-							{
-								supplierCompanyId: supplierProduct.companyId,
-								supplierProductId,
-								price: supplierProduct.price ?? 0,
-								availableQuantity: supplierProduct.quantity || 0,
-								isActive: true,
-							},
-						],
-					},
 				},
 			});
-		}
+
+			let matchId: string;
+			if (existingMatch) {
+				matchId = existingMatch.id;
+				// Atualizar match existente
+				await tx.comparisonMatch.update({
+					where: { id: existingMatch.id },
+					data: {
+						matchType: "MANUAL",
+						confidence: 1.0,
+					},
+				});
+
+				// Criar/atualizar supplier match
+				// Buscar supplier match existente
+				const existingSupplierMatch = await tx.supplierMatch.findFirst({
+					where: {
+						comparisonMatchId: existingMatch.id,
+						supplierCompanyId: supplierProduct.companyId,
+					},
+				});
+
+				if (existingSupplierMatch) {
+					// Atualizar supplier match existente
+					await tx.supplierMatch.update({
+						where: { id: existingSupplierMatch.id },
+						data: {
+							supplierProductId,
+							price: supplierProduct.price ?? 0,
+							availableQuantity: supplierProduct.quantity || 0,
+							isActive: true,
+						},
+					});
+				} else {
+					// Criar novo supplier match
+					await tx.supplierMatch.create({
+						data: {
+							comparisonMatchId: existingMatch.id,
+							supplierProductId,
+							supplierCompanyId: supplierProduct.companyId,
+							price: supplierProduct.price ?? 0,
+							availableQuantity: supplierProduct.quantity || 0,
+							isActive: true,
+						},
+					});
+				}
+			} else {
+				// Criar novo match
+				const newMatch = await tx.comparisonMatch.create({
+					data: {
+						comparisonId,
+						clientProductId,
+						productName: supplierProduct.name,
+						matchType: "MANUAL",
+						confidence: 1.0,
+						supplierMatches: {
+							create: [
+								{
+									supplierCompanyId: supplierProduct.companyId,
+									supplierProductId,
+									price: supplierProduct.price ?? 0,
+									availableQuantity: supplierProduct.quantity || 0,
+									isActive: true,
+								},
+							],
+						},
+					},
+				});
+				matchId = newMatch.id;
+			}
+
+			// Best price of a match, as the automatic matcher defines it: the lowest
+			// positive price among its supplier offers.
+			const lowest = await tx.supplierMatch.aggregate({
+				where: { comparisonMatchId: matchId, isActive: true, price: { gt: 0 } },
+				_min: { price: true },
+			});
+			await tx.comparisonMatch.update({
+				where: { id: matchId },
+				data: { bestPrice: lowest._min.price },
+			});
+
+			const matches = await tx.comparisonMatch.findMany({
+				where: { comparisonId },
+				select: {
+					bestPrice: true,
+					clientProduct: { select: { quantity: true } },
+				},
+			});
+			await tx.comparison.update({
+				where: { id: comparisonId },
+				data: {
+					bestPriceTotal: computeBestPriceTotal(
+						matches.map((match) => ({
+							bestPrice: match.bestPrice,
+							quantity: match.clientProduct.quantity,
+						})),
+					),
+					matchedProducts: matches.length,
+					unmatchedProducts: comparison.totalProducts - matches.length,
+				},
+			});
+		});
+
+		// Só depois do commit: antes disso, uma leitura recolocaria o total antigo.
+		invalidateParecer(comparisonId);
+		OptimizedProductMatcher.invalidateComparison(comparisonId);
 
 		// Criar notificação
 		await prisma.notification.create({
@@ -151,7 +194,7 @@ export async function createManualMatchAction(
 			},
 		});
 
-		revalidatePath("/dashboard/compare");
+		revalidatePath("/client/compare");
 		return { success: true, message: "Match manual criado com sucesso" };
 	} catch (error) {
 		console.error("Error creating manual match:", error);

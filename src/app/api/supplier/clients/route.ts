@@ -6,10 +6,11 @@ import {
 	generateActivationCode,
 	hashActivationCode,
 } from "@/lib/auth-activation";
-import { getRepresentedSupplierIds, scopedSupplierIds } from "@/lib/auth-scope";
+import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { formatters, masks } from "@/lib/utils/masks";
+import { carteiraScopeWhere } from "./carteira-row";
 
 const addClientSchema = z.object({
 	supplierCompanyId: z.string().min(1, "Selecione o fornecedor"),
@@ -36,14 +37,9 @@ const addClientSchema = z.object({
 export async function GET() {
 	try {
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
-		// ADMIN (suporte) vê clientes de todos os fornecedores; representante só os da carteira.
-		const supplierIds = await scopedSupplierIds(user);
-		if (supplierIds.length === 0) {
-			return NextResponse.json({ clients: [] });
-		}
-
+		// ADMIN (suporte) vê a carteira de todos; a agência, só as próprias linhas.
 		const links = await prisma.supplierClient.findMany({
-			where: { supplierCompanyId: { in: supplierIds } },
+			where: await carteiraScopeWhere(user),
 			orderBy: { createdAt: "desc" },
 			include: {
 				client: {
@@ -229,6 +225,8 @@ export async function POST(request: Request) {
 				},
 				select: { id: true },
 			});
+			// Vale também para linha de agência que não representa mais o fornecedor:
+			// só o pedido do próprio comprador (aprovação) muda a linha de dono.
 			if (alreadyLinked) {
 				return NextResponse.json(
 					{ error: "Cliente já está na sua carteira." },
@@ -236,27 +234,18 @@ export async function POST(request: Request) {
 				);
 			}
 			// Não reescreve nome, contato nem endereço de um cliente que já existe.
-			// O vínculo só segue se a agência já atende esse cliente ou se ele
-			// aprovou a solicitação para este fornecedor. Admin (suporte) vincula.
+			// O vínculo só segue se a agência já atende esse cliente. Solicitação
+			// aprovada não basta: ela não registra qual agência aprovou, e a
+			// aprovação já cria a linha de quem aprovou. Admin (suporte) vincula.
 			if (user.area !== "ADMIN") {
-				const [agencyLink, approved] = await Promise.all([
-					prisma.supplierClient.findFirst({
-						where: {
-							clientCompanyId: client.id,
-							representativeCompanyId,
-						},
-						select: { id: true },
-					}),
-					prisma.supplierLinkRequest.findFirst({
-						where: {
-							supplierCompanyId,
-							clientCompanyId: client.id,
-							status: "APPROVED",
-						},
-						select: { id: true },
-					}),
-				]);
-				if (!agencyLink && !approved) {
+				const agencyLink = await prisma.supplierClient.findFirst({
+					where: {
+						clientCompanyId: client.id,
+						representativeCompanyId,
+					},
+					select: { id: true },
+				});
+				if (!agencyLink) {
 					return NextResponse.json(
 						{ error: "Cliente não autorizou o vínculo." },
 						{ status: 403 },
@@ -307,7 +296,9 @@ export async function POST(request: Request) {
 			{
 				client: { id: client.id, name: client.name },
 				activation,
-				userExisted: Boolean(existingUser),
+				// Só afirma algo sobre usuário do próprio cliente: não revela que o
+				// e-mail tem conta em outra empresa.
+				userExisted: existingUser?.companyId === client.id,
 			},
 			{ status: 201 },
 		);

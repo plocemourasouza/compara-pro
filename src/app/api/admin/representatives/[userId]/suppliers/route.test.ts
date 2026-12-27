@@ -40,7 +40,9 @@ describe("PUT /api/admin/representatives/[userId]/suppliers — Pedidos em anál
 		prismaMock.representativeSupplier.findMany.mockResolvedValue([
 			{ supplierCompanyId: "s2" },
 		] as never);
-		prismaMock.$transaction.mockResolvedValue([] as never);
+		prismaMock.$transaction.mockImplementation((async (
+			cb: (tx: typeof prismaMock) => Promise<unknown>,
+		) => cb(prismaMock)) as never);
 	});
 
 	it("não tira da agência um fornecedor com Pedido em análise dela", async () => {
@@ -68,7 +70,8 @@ describe("PUT /api/admin/representatives/[userId]/suppliers — Pedidos em anál
 				deletedAt: null,
 			},
 		});
-		expect(prismaMock.$transaction).not.toHaveBeenCalled();
+		expect(prismaMock.representativeSupplier.deleteMany).not.toHaveBeenCalled();
+		expect(prismaMock.representativeSupplier.createMany).not.toHaveBeenCalled();
 	});
 
 	it("sem Pedido em análise nos fornecedores removidos, salva", async () => {
@@ -79,6 +82,47 @@ describe("PUT /api/admin/representatives/[userId]/suppliers — Pedidos em anál
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ success: true, linked: ["s1"] });
 		expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+	});
+
+	it("trava os vínculos da agência, conta e apaga na mesma transação", async () => {
+		const steps: string[] = [];
+		prismaMock.$transaction.mockImplementation((async (
+			cb: (tx: typeof prismaMock) => Promise<unknown>,
+		) => {
+			steps.push("begin");
+			const result = await cb(prismaMock);
+			steps.push("commit");
+			return result;
+		}) as never);
+		prismaMock.$queryRaw.mockImplementation(((
+			sql: TemplateStringsArray,
+			...values: unknown[]
+		) => {
+			const text = sql.join("?");
+			expect(values).toEqual(["agency-1"]);
+			// Mesma ordem em que a criação de Pedido trava os vínculos.
+			expect(text).toContain('ORDER BY "supplierCompanyId" COLLATE "C"');
+			steps.push(text.includes("FOR UPDATE") ? "lock" : "raw");
+			return Promise.resolve([]);
+		}) as never);
+		prismaMock.preOrder.count.mockImplementation((() => {
+			steps.push("count");
+			return Promise.resolve(0);
+		}) as never);
+		prismaMock.representativeSupplier.deleteMany.mockImplementation((() => {
+			steps.push("delete");
+			return Promise.resolve({ count: 1 });
+		}) as never);
+
+		expect((await put(["s1"])).status).toBe(200);
+		expect(steps).toEqual(["begin", "lock", "count", "delete", "commit"]);
+		// Apaga exatamente o que foi contado.
+		expect(prismaMock.representativeSupplier.deleteMany).toHaveBeenCalledWith({
+			where: {
+				representativeCompanyId: "agency-1",
+				supplierCompanyId: { in: ["s2"] },
+			},
+		});
 	});
 
 	it("só acrescentar fornecedores não consulta Pedidos", async () => {

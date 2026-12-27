@@ -150,6 +150,16 @@ describe("GET /api/pre-order/[id]", () => {
 		expect((await get()).status).toBe(200);
 	});
 
+	it("200 (leitura) para a agência dona que deixou de representar o fornecedor", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(
+			fakeUser("REPRESENTATIVE", "agency-1") as never,
+		);
+		prismaMock.preOrder.findUnique.mockResolvedValue(
+			pedido({ supplierId: "sup-unlinked" }) as never,
+		);
+		expect((await get()).status).toBe(200);
+	});
+
 	it("404 quando o Pedido não existe", async () => {
 		prismaMock.preOrder.findUnique.mockResolvedValue(null as never);
 		expect((await get()).status).toBe(404);

@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
+import { carteiraScopeWhere } from "@/app/api/supplier/clients/carteira-row";
 import { dashboardForArea } from "@/lib/area";
-import { scopedSupplierIds } from "@/lib/auth-scope";
 import { requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import EditClientForm from "./edit-client-form";
@@ -17,15 +17,13 @@ export default async function EditClientPage({
 
 	const { id } = await params;
 
-	// Representante só edita clientes da própria carteira; admin qualquer cliente.
+	// Representante só edita cliente de linha de carteira que a própria agência
+	// possui, de fornecedor que representa hoje; admin qualquer cliente.
 	if (user.area !== "ADMIN") {
-		const ids = await scopedSupplierIds(user);
-		const link = ids.length
-			? await prisma.supplierClient.findFirst({
-					where: { clientCompanyId: id, supplierCompanyId: { in: ids } },
-					select: { id: true },
-				})
-			: null;
+		const link = await prisma.supplierClient.findFirst({
+			where: { ...(await carteiraScopeWhere(user)), clientCompanyId: id },
+			select: { id: true },
+		});
 		if (!link) notFound();
 	}
 

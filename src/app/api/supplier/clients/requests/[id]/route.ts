@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { isStaleCarteiraRow, reassignCarteiraRow } from "../../carteira-row";
 
 const schema = z.object({ action: z.enum(["APPROVE", "REJECT"]) });
 
@@ -67,7 +68,20 @@ export async function PATCH(
 						},
 					},
 				});
-				if (!existing) {
+				if (
+					existing &&
+					(await isStaleCarteiraRow(tx, existing, supplierCompanyId))
+				) {
+					// A agência da linha saiu: a carteira passa para quem aprovou. O
+					// pedido do comprador é o consentimento. Se ela voltou a representar
+					// o fornecedor nesse meio-tempo, a linha fica como está.
+					await reassignCarteiraRow(
+						tx,
+						existing,
+						supplierCompanyId,
+						representativeCompanyId,
+					);
+				} else if (!existing) {
 					await tx.supplierClient.create({
 						data: {
 							supplierCompanyId,

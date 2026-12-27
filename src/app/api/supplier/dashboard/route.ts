@@ -2,15 +2,17 @@ import { NextResponse } from "next/server";
 import { scopedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
-import { preOrderScopeWhere } from "@/lib/services/pre-order-scope";
+import { preOrderReadScopeWhere } from "@/lib/services/pre-order-scope";
+import { carteiraScopeWhere } from "../clients/carteira-row";
 
 export async function GET() {
 	try {
 		const user = await requireAuth(["REPRESENTATIVE", "ADMIN"]);
 		const companyIds = await scopedSupplierIds(user);
 
-		// Representante sem fornecedores (ou admin sem empresa): métricas vazias.
-		if (companyIds.length === 0) {
+		// Sem fornecedores e sem agência (ou admin sem fornecedores): métricas
+		// vazias. A agência sem fornecedores ainda tem o histórico de Pedidos.
+		if (companyIds.length === 0 && (user.area === "ADMIN" || !user.company)) {
 			return NextResponse.json({
 				success: true,
 				metrics: {
@@ -30,13 +32,13 @@ export async function GET() {
 		}
 
 		const companyId = { in: companyIds };
-		// Pedidos: o mesmo recorte da lista de Pedidos. Um fornecedor pode ter
-		// várias agências e cada Pedido é de uma só; o ADMIN (suporte) vê todas.
+		// Pedidos: o mesmo recorte de leitura da lista de Pedidos (os da própria
+		// agência, inclusive histórico); o ADMIN (suporte) vê todas.
 		const preOrderWhere =
 			user.area === "ADMIN"
 				? { supplierId: companyId }
-				: preOrderScopeWhere(
-						{ representativeId: user.company?.id, supplierIds: companyIds },
+				: preOrderReadScopeWhere(
+						{ representativeId: user.company?.id },
 						"REPRESENTATIVE",
 					);
 		const [
@@ -89,7 +91,7 @@ export async function GET() {
 			prisma.uploadHistory.count({ where: { companyId } }),
 			prisma.uploadHistory.count({ where: { companyId, status: "FAILED" } }),
 			prisma.supplierClient.findMany({
-				where: { supplierCompanyId: companyId },
+				where: await carteiraScopeWhere(user),
 				distinct: ["clientCompanyId"],
 				select: { clientCompanyId: true },
 			}),

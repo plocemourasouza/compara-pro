@@ -70,7 +70,6 @@ describe("GET /api/supplier/dashboard", () => {
 					status: "ACCEPTED",
 					deletedAt: null,
 					preOrder: {
-						supplierId: { in: ["sup-1"] },
 						representativeId: "rep-1",
 						status: "PARTIAL",
 					},
@@ -108,10 +107,8 @@ describe("GET /api/supplier/dashboard", () => {
 		// status, valor confirmado, recentes, aguardando + parcial e economia (2).
 		expect(wheres).toHaveLength(7);
 		for (const where of wheres) {
-			expect(where).toMatchObject({
-				supplierId: { in: ["sup-1"] },
-				representativeId: "rep-1",
-			});
+			expect(where).toMatchObject({ representativeId: "rep-1" });
+			expect(where).not.toHaveProperty("supplierId");
 		}
 	});
 
@@ -129,6 +126,21 @@ describe("GET /api/supplier/dashboard", () => {
 		}
 	});
 
+	it("agência que não representa mais ninguém ainda vê os próprios Pedidos, e só eles", async () => {
+		const { scopedSupplierIds } = await import("@/lib/auth-scope");
+		vi.mocked(scopedSupplierIds).mockResolvedValueOnce([]);
+		arrange();
+
+		const body = await (await GET()).json();
+
+		expect(body.metrics.preOrders.pending).toBe(1);
+		const wheres = preOrderWheres();
+		expect(wheres).toHaveLength(7);
+		for (const where of wheres) {
+			expect(where).toMatchObject({ representativeId: "rep-1" });
+		}
+	});
+
 	it("economia considera só itens atendidos de Parciais além dos Confirmados", async () => {
 		arrange([{ baselinePrice: 10, price: 8, quantity: 5 }]);
 
@@ -139,12 +151,50 @@ describe("GET /api/supplier/dashboard", () => {
 			baselinePrice: { not: null },
 			deletedAt: null,
 			OR: [
-				{ preOrder: { supplierId: { in: ["sup-1"] }, status: "FINALIZED" } },
+				{ preOrder: { representativeId: "rep-1", status: "FINALIZED" } },
 				{
 					status: "ACCEPTED",
-					preOrder: { supplierId: { in: ["sup-1"] }, status: "PARTIAL" },
+					preOrder: { representativeId: "rep-1", status: "PARTIAL" },
 				},
 			],
 		});
+	});
+
+	/** Fake da carteira: aplica o filtro de dona recebido pela consulta. */
+	function arrangeCarteira() {
+		const rows = [
+			{ clientCompanyId: "c-1", representativeCompanyId: "rep-1" },
+			{ clientCompanyId: "c-2", representativeCompanyId: "rep-2" },
+			{ clientCompanyId: "c-3", representativeCompanyId: "rep-2" },
+		];
+		prismaMock.supplierClient.findMany.mockImplementation(((args: {
+			where: { representativeCompanyId?: string };
+		}) => {
+			const owner = args.where.representativeCompanyId;
+			return Promise.resolve(
+				rows.filter(
+					(row) => owner === undefined || row.representativeCompanyId === owner,
+				),
+			);
+		}) as never);
+	}
+
+	it("representante: conta só os clientes das linhas de carteira da própria agência", async () => {
+		arrange();
+		arrangeCarteira();
+
+		const body = await (await GET()).json();
+
+		expect(body.metrics.clients).toBe(1);
+	});
+
+	it("admin (suporte): conta os clientes de todas as agências", async () => {
+		vi.mocked(requireAuth).mockResolvedValue(fakeUser("ADMIN") as never);
+		arrange();
+		arrangeCarteira();
+
+		const body = await (await GET()).json();
+
+		expect(body.metrics.clients).toBe(3);
 	});
 });
