@@ -2,6 +2,7 @@
 
 import { Plus } from "lucide-react";
 import { PriceOffer } from "@/components/shared/price-cell";
+import { ProductThumb } from "@/components/shared/product-thumb";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -13,6 +14,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { formatPackInfo } from "@/lib/catalog-link-display";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +22,11 @@ export interface ComparisonOffer {
 	supplierId: string;
 	supplierName: string;
 	price: number;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
 }
 
 export interface ComparisonTableRow {
@@ -61,6 +68,11 @@ export function ComparisonTable({
 	onSelectSupplier,
 	onManualMatch,
 }: ComparisonTableProps) {
+	// Spreadsheet-only comparisons have no photo at all: no placeholders there.
+	// With any photo, every offer gets the slot so the cells line up.
+	const showThumbs = rows.some((row) =>
+		row.offers.some((offer) => offer.imageUrl),
+	);
 	return (
 		<div className="space-y-3">
 			{totalVisibleSuppliers > columns.length && (
@@ -188,18 +200,33 @@ export function ComparisonTable({
 									return (
 										<TableCell key={column.id}>
 											{offer ? (
-												<PriceOffer
-													price={offer.price}
-													supplierName={offer.supplierName}
-													best={offer.supplierId === row.winnerSupplierId}
-													selected={
-														row.included &&
-														row.selectedSupplierId === offer.supplierId
-													}
-													onSelect={() =>
-														onSelectSupplier(row.id, offer.supplierId)
-													}
-												/>
+												<div className="flex items-start gap-2">
+													{showThumbs && (
+														<ProductThumb
+															src={offer.imageUrl}
+															name={row.name}
+														/>
+													)}
+													<div className="flex flex-col items-start">
+														<PriceOffer
+															price={offer.price}
+															supplierName={offer.supplierName}
+															promoMinQuantity={offer.promoMinQuantity}
+															promoLabel={offer.promoLabel}
+															best={offer.supplierId === row.winnerSupplierId}
+															selected={
+																row.included &&
+																row.selectedSupplierId === offer.supplierId
+															}
+															onSelect={() =>
+																onSelectSupplier(row.id, offer.supplierId)
+															}
+														/>
+														<span className="max-w-40 truncate px-2 text-[11px] text-muted-foreground">
+															{formatPackInfo(offer.brand, offer.packaging)}
+														</span>
+													</div>
+												</div>
 											) : (
 												<span className="text-muted-foreground">
 													—
@@ -224,6 +251,8 @@ export function ComparisonTable({
 												<PriceOffer
 													price={winner.price}
 													supplierName={winner.supplierName}
+													promoMinQuantity={winner.promoMinQuantity}
+													promoLabel={winner.promoLabel}
 													best
 													selected={
 														row.included &&

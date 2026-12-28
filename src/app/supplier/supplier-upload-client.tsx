@@ -7,6 +7,7 @@ import {
 	FileText,
 	Upload,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDropzone } from "react-dropzone";
@@ -27,12 +28,17 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { HeaderMapping } from "@/lib/file-mapping";
 import { autoMapHeaders, SUPPLIER_FIELDS } from "@/lib/file-mapping";
 import { filesFromDropEvent } from "@/lib/files-from-drop";
 import { formatImportedPrice } from "@/lib/format";
 import { readSheetRows } from "@/lib/spreadsheet-reader";
 import { cn } from "@/lib/utils";
+import {
+	type CatalogImportSummary,
+	CatalogLinkImport,
+} from "./catalog-link-import";
 
 type User = {
 	id: string;
@@ -58,7 +64,7 @@ interface SupplierUploadClientProps {
 }
 
 export default function SupplierUploadClient({
-	user: _user,
+	user,
 	suppliers,
 	onSuccess,
 	onClose,
@@ -87,6 +93,10 @@ export default function SupplierUploadClient({
 		message: string;
 		uploadId?: string;
 	} | null>(null);
+	// Second way in: a supplier catalog link instead of a file.
+	const [source, setSource] = useState<"file" | "link">("file");
+	const [linkBusy, setLinkBusy] = useState(false);
+	const [linkPreview, setLinkPreview] = useState(false);
 	const settledRef = useRef(false);
 	const stallRef = useRef<{ rows: number; at: number } | null>(null);
 
@@ -102,8 +112,8 @@ export default function SupplierUploadClient({
 	);
 
 	useEffect(() => {
-		onBusyChange?.(watching);
-	}, [watching, onBusyChange]);
+		onBusyChange?.(watching || linkBusy);
+	}, [watching, linkBusy, onBusyChange]);
 
 	useEffect(() => {
 		if (!holding || settledRef.current) return;
@@ -350,8 +360,33 @@ export default function SupplierUploadClient({
 
 	// Avisa o pai (dialog) da etapa atual para ajustar a largura do modal.
 	useEffect(() => {
-		onStageChange?.(hasData ? "mapping" : "upload");
-	}, [hasData, onStageChange]);
+		onStageChange?.(hasData || linkPreview ? "mapping" : "upload");
+	}, [hasData, linkPreview, onStageChange]);
+
+	const handleSourceChange = (value: string) => {
+		setSource(value === "link" ? "link" : "file");
+		setUploadResult(null);
+		setParseError(null);
+	};
+
+	const handleLinkImported = useCallback(
+		({ uploadId, processedRows, errorRows }: CatalogImportSummary) => {
+			const errors =
+				errorRows > 0
+					? ` ${errorRows} ${errorRows === 1 ? "linha" : "linhas"} com erro.`
+					: "";
+			setUploadResult({
+				success: true,
+				message: `Upload realizado com sucesso! ${processedRows} produtos processados.${errors}`,
+				uploadId,
+			});
+			onSuccess?.();
+		},
+		[onSuccess],
+	);
+
+	const historyBasePath =
+		user.area === "ADMIN" ? "/admin/history" : "/supplier/history";
 
 	const handleBack = () => {
 		if (hasData) {
@@ -375,7 +410,8 @@ export default function SupplierUploadClient({
 		<div className="space-y-6">
 			<div>
 				<p className="text-muted-foreground">
-					Envie sua lista de produtos e preços em formato Excel ou CSV
+					Envie sua lista de produtos e preços em Excel ou CSV, ou importe pelo
+					link do catálogo
 				</p>
 			</div>
 
@@ -389,7 +425,7 @@ export default function SupplierUploadClient({
 								<Select
 									value={supplierCompanyId}
 									onValueChange={setSupplierCompanyId}
-									disabled={watching || done}
+									disabled={watching || linkBusy || done}
 								>
 									<SelectTrigger id="supplier-select" className="mt-2 w-full">
 										<SelectValue placeholder="Selecione o fornecedor desta lista" />
@@ -410,8 +446,33 @@ export default function SupplierUploadClient({
 								)}
 							</div>
 
-							{/* Dropzone */}
 							{!done && (
+								<Tabs value={source} onValueChange={handleSourceChange}>
+									<TabsList
+										aria-label="Forma de envio da lista"
+										className="w-full sm:w-fit"
+									>
+										<TabsTrigger value="file" disabled={watching || linkBusy}>
+											Enviar arquivo
+										</TabsTrigger>
+										<TabsTrigger value="link" disabled={watching || linkBusy}>
+											Importar por link
+										</TabsTrigger>
+									</TabsList>
+								</Tabs>
+							)}
+
+							{!done && source === "link" && (
+								<CatalogLinkImport
+									supplierCompanyId={supplierCompanyId}
+									onImported={handleLinkImported}
+									onBusyChange={setLinkBusy}
+									onPreviewChange={setLinkPreview}
+								/>
+							)}
+
+							{/* Dropzone */}
+							{!done && source === "file" && (
 								<div>
 									<div
 										{...getRootProps()}
@@ -578,12 +639,20 @@ export default function SupplierUploadClient({
 									{uploadResult.success ? "Upload Concluído" : "Erro no Upload"}
 								</p>
 								<p className="text-sm mt-1">{uploadResult.message}</p>
+								{source === "link" && uploadResult.uploadId && (
+									<Link
+										href={`${historyBasePath}/${uploadResult.uploadId}`}
+										className="mt-1 inline-block text-sm font-medium underline"
+									>
+										Ver itens importados
+									</Link>
+								)}
 							</div>
 						</div>
 					)}
 
 					{/* Actions */}
-					{!done && (
+					{!done && source === "file" && (
 						<div className="flex gap-3 flex-wrap">
 							{hasData ? (
 								<>

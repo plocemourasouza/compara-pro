@@ -51,6 +51,10 @@ export interface PreOrderItem {
 	name: string;
 	sku?: string | null;
 	code?: string | null;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	packQuantity?: number | null;
 	quantity: number;
 	price: number;
 	totalPrice: number;

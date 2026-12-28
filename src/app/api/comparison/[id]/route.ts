@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { pickOfferFields } from "@/lib/services/catalog-link/product-fields";
 
 export async function GET(
 	_request: NextRequest,
@@ -112,6 +113,7 @@ export async function GET(
 							name: supplierMatch.supplierProduct.name,
 							description: supplierMatch.supplierProduct.description,
 							price: supplierMatch.supplierProduct.price,
+							...pickOfferFields(supplierMatch.supplierProduct),
 						},
 						supplier: {
 							id: supplierMatch.supplierCompany.id,

@@ -18,6 +18,9 @@ recomendação de fornecedor). Na mesma tela o comprador ajusta as escolhas por 
   representante** (a agência que cadastrou o cliente na carteira daquele fornecedor); a lista
   administrativa de pedidos traz o Representante na primeira coluna.
 - **Upload + parsing** de planilhas (XLSX/CSV) de necessidades e de catálogos de preço.
+- **Importação por link de catálogo**: a agência cola o link do catálogo do fornecedor (hoje: catálogos
+  Isthmus, como o da D-Mix) e o sistema baixa e lê a página com um leitor fixo, sem IA — código, nome,
+  marca, categoria, embalagem, preço, promoção por quantidade e imagem. Pré-visualização antes de gravar.
 - **Motor de matching** em 4 níveis: SKU → código → nome exato → nome fuzzy (Fuse.js + Jaccard).
 - **Parecer por IA (híbrido)** — números calculados de forma determinística + narrativa escrita pela IA.
   Config multi-provedor (**Anthropic / OpenAI**) com validação de chave, seleção de modelo e **prompt
@@ -114,7 +117,7 @@ quebra se um handler novo esquecer o gate. Advisories de dependência aceitas es
 
 ## Status
 
-MVP funcional: `tsc --noEmit` limpo, Biome sem erros, **978** testes unitários (Vitest),
+MVP funcional: `tsc --noEmit` limpo, Biome sem erros, **1146** testes unitários (Vitest),
 **66** specs E2E (Playwright) e verificação ponta a ponta por scripts (`npm run verify:cycle`) como
 oráculo de integração. O fluxo completo comprador→representante é coberto pela UI em
 `e2e/business-flow-deep.spec.ts` e pela API no `verify:cycle`.

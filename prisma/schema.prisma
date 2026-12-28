@@ -161,6 +161,14 @@ model Product {
   company         Company         @relation(fields: [companyId], references: [id])
   isActive        Boolean         @default(true) // faz parte da lista vigente do fornecedor
   lastUploadId    String? // último upload que escreveu este produto
+  // Campos do catálogo por link (nulos quando a lista veio de planilha)
+  brand            String?
+  imageUrl         String? // foto hospedada pelo catálogo (https, host permitido)
+  packaging        String? // embalagem como impressa, ex.: "24X500ML"
+  packQuantity     Int? // unidades por embalagem, ex.: 24
+  sourceUrl        String? // página do produto no site do fornecedor
+  promoMinQuantity Int? // "A partir de N itens"
+  promoLabel       String? // ex.: "2,92% Off"
   supplierMatches SupplierMatch[] @relation("SupplierProduct")
   preOrderItems   PreOrderItem[]  @relation("PreOrderProduct")
   createdAt       DateTime        @default(now())
@@ -274,6 +282,9 @@ model UploadHistory {
   status               UploadStatus // PROCESSING, COMPLETED, FAILED
   isActive             Boolean           @default(false) // Only one active per company for suppliers
   priceChangeIndicator PriceChange? // UP, DOWN, SAME, FIRST_UPLOAD
+  sourceUrl            String? // link do catálogo, quando a lista não veio de arquivo
+  validFrom            DateTime? // validade dos preços informada no catálogo
+  validTo              DateTime?
   uploadedAt           DateTime          @default(now())
   processedAt          DateTime?
   products             UploadedProduct[]

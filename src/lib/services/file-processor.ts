@@ -1,6 +1,9 @@
 import type { Prisma } from "@/generated/prisma";
 import { prisma } from "@/lib/db";
 import { applyMapping, readClientRow } from "@/lib/file-mapping";
+import { CatalogLinkError } from "@/lib/services/catalog-link/errors";
+import type { ParsedCatalog } from "@/lib/services/catalog-link/isthmus-parser";
+import { saveCatalogProducts } from "@/lib/services/catalog-link/save-catalog-products";
 import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
 import { readSheetRows } from "@/lib/spreadsheet-reader";
 import { describeRowError } from "@/lib/upload-row-error";
@@ -16,6 +19,11 @@ import {
 	parseCellNumber,
 	priceChangeDirection,
 } from "./parsing-utils";
+import {
+	assertNoOtherRunningImport,
+	ImportInProgressError,
+	markUploadFailed,
+} from "./supplier-import-guard";
 
 export interface ProcessingError {
 	row: number;
@@ -42,6 +50,8 @@ export class FileProcessor {
 		userId: string,
 		columnMapping?: ColumnMapping,
 	): Promise<ProcessingResult> {
+		// Set for supplier lists only: a row left PROCESSING blocks the next import.
+		let supplierUploadId: string | undefined;
 		try {
 			// Create upload history record
 			const uploadHistory = await prisma.uploadHistory.create({
@@ -57,6 +67,11 @@ export class FileProcessor {
 					errorRows: 0,
 				},
 			});
+
+			if (uploadType === "SUPPLIER_PRODUCTS") {
+				supplierUploadId = uploadHistory.id;
+				await assertNoOtherRunningImport(companyId, uploadHistory.id);
+			}
 
 			// Parse file
 			const { rows: data, rowNumbers } = await FileProcessor.parseFile(file);
@@ -147,7 +162,98 @@ export class FileProcessor {
 			};
 		} catch (error) {
 			console.error("File processing error:", error);
+			if (supplierUploadId) await markUploadFailed(supplierUploadId);
+			if (error instanceof ImportInProgressError) throw error;
 			throw new Error("Failed to process file");
+		}
+	}
+
+	/**
+	 * Supplier price list read from a catalog link. Same outcome as a supplier
+	 * file, but the list is swapped in one transaction: on failure the previous
+	 * one stays in force and the upload is marked FAILED.
+	 */
+	static async processCatalogLink(
+		catalog: ParsedCatalog,
+		source: { url: string; byteLength: number },
+		companyId: string,
+		userId: string,
+	): Promise<ProcessingResult> {
+		const { products, skipped } = catalog;
+		// Importing nothing would deactivate the supplier's whole list.
+		if (products.length === 0) throw new CatalogLinkError("NOT_RECOGNIZED");
+
+		const totalRows = products.length + skipped.length;
+		const errors: ProcessingError[] = skipped.map(({ index, reason }) => ({
+			row: index,
+			message: reason,
+		}));
+		const { id: uploadId } = await prisma.uploadHistory.create({
+			data: {
+				companyId,
+				uploadedById: userId,
+				fileName: catalog.title,
+				fileSize: source.byteLength,
+				uploadType: "SUPPLIER_PRODUCTS",
+				status: "PROCESSING",
+				totalRows,
+				processedRows: 0,
+				errorRows: 0,
+				sourceUrl: source.url,
+				validFrom: catalog.validFrom,
+				validTo: catalog.validTo,
+			},
+		});
+
+		try {
+			await assertNoOtherRunningImport(companyId, uploadId);
+			const priceChangeIndicator = await FileProcessor.calculatePriceChange(
+				companyId,
+				"SUPPLIER_PRODUCTS",
+				products,
+			);
+
+			await prisma.$transaction(
+				async (tx) => {
+					await saveCatalogProducts(tx, companyId, uploadId, products);
+					await tx.uploadHistory.updateMany({
+						where: {
+							companyId,
+							uploadType: "SUPPLIER_PRODUCTS",
+							id: { not: uploadId },
+						},
+						data: { isActive: false },
+					});
+					await tx.uploadHistory.update({
+						where: { id: uploadId },
+						data: {
+							status: "COMPLETED",
+							processedRows: products.length,
+							errorRows: errors.length,
+							errorDetails: errors.slice(
+								0,
+								200,
+							) as unknown as Prisma.InputJsonValue,
+							processedAt: new Date(),
+							isActive: true,
+							priceChangeIndicator,
+						},
+					});
+				},
+				{ maxWait: 10_000, timeout: 60_000 },
+			);
+
+			return {
+				uploadId,
+				totalRows,
+				processedRows: products.length,
+				errorRows: errors.length,
+				errors: errors.slice(0, 200),
+				priceChangeIndicator,
+			};
+		} catch (error) {
+			await markUploadFailed(uploadId);
+			throw error;
 		}
 	}
 
@@ -185,6 +291,10 @@ export class FileProcessor {
 			unit: p.unit ?? null,
 			isActive: true,
 			lastUploadId: uploadId,
+			// A spreadsheet carries no promotion: one left from a link import
+			// would be shown over the new price.
+			promoMinQuantity: null,
+			promoLabel: null,
 		};
 		if (p.sku) {
 			await prisma.product.upsert({

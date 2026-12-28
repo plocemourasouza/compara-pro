@@ -1,7 +1,9 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
+import { CatalogSourceLink } from "@/components/shared/catalog-source-link";
 import { Badge } from "@/components/ui/badge";
+import { formatValidity } from "@/lib/catalog-link-display";
 import { formatters } from "@/lib/utils/masks";
 
 export interface Upload {
@@ -19,6 +21,10 @@ export interface Upload {
 	processedAt?: string;
 	company?: { id: string; name: string };
 	uploadedBy?: { name: string } | null;
+	/** Set only on lists imported from a catalog link. */
+	sourceUrl?: string | null;
+	validFrom?: string | null;
+	validTo?: string | null;
 }
 
 export interface UploadDetail extends Upload {
@@ -30,6 +36,11 @@ export interface UploadDetail extends Upload {
 		price?: number;
 		category?: string;
 		unit?: string;
+		brand?: string | null;
+		imageUrl?: string | null;
+		packaging?: string | null;
+		promoMinQuantity?: number | null;
+		promoLabel?: string | null;
 	}>;
 	errors?: Array<{
 		row: number;
@@ -112,16 +123,31 @@ export function getUploadColumns({
 		{
 			accessorKey: "fileName",
 			header: "Arquivo",
-			cell: ({ row }) => (
-				<div className="flex items-center gap-2">
-					<span className="font-medium">{row.original.fileName}</span>
-					{!priceListMode && row.original.isActive && (
-						<Badge variant="outline" className="text-xs">
-							Ativo
-						</Badge>
-					)}
-				</div>
-			),
+			cell: ({ row }) => {
+				const { sourceUrl, validFrom, validTo } = row.original;
+				const validity = sourceUrl ? formatValidity(validFrom, validTo) : null;
+				return (
+					<div className="space-y-1">
+						<div className="flex items-center gap-2">
+							<span className="font-medium">{row.original.fileName}</span>
+							{sourceUrl && (
+								<Badge variant="secondary" className="text-xs">
+									Link
+								</Badge>
+							)}
+							{!priceListMode && row.original.isActive && (
+								<Badge variant="outline" className="text-xs">
+									Ativo
+								</Badge>
+							)}
+						</div>
+						{validity && (
+							<p className="text-[11px] text-muted-foreground">{validity}</p>
+						)}
+						<CatalogSourceLink url={sourceUrl} />
+					</div>
+				);
+			},
 		},
 	];
 

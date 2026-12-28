@@ -1,8 +1,10 @@
 import { notFound, redirect } from "next/navigation";
+import { CatalogInfoCard } from "@/components/shared/catalog-info-card";
 import { ProductForm } from "@/components/shared/product-form";
 import { dashboardForArea } from "@/lib/area";
 import { getCurrentUser } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { productFieldsSelect } from "@/lib/services/catalog-link/product-fields";
 import type { ProductFormValues } from "@/lib/validations/product";
 
 export default async function EditProductPage({
@@ -33,6 +35,7 @@ export default async function EditProductPage({
 				category: true,
 				unit: true,
 				companyId: true,
+				...productFieldsSelect,
 			},
 		}),
 		prisma.company.findMany({
@@ -65,6 +68,7 @@ export default async function EditProductPage({
 			companies={companies}
 			listHref="/admin/products"
 			defaultValues={defaultValues}
+			catalogInfo={<CatalogInfoCard {...product} />}
 		/>
 	);
 }

@@ -11,6 +11,11 @@ import {
 	generateRequestId,
 	withErrorHandler,
 } from "@/lib/middleware/error-handler";
+import {
+	type OfferFields,
+	offerFieldsSelect,
+	pickOfferFields,
+} from "@/lib/services/catalog-link/product-fields";
 import { OptimizedProductMatcher } from "@/lib/services/optimized-product-matcher";
 
 export const GET = withErrorHandler(async (request: NextRequest) => {
@@ -168,7 +173,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 
 	// Cache supplier products lookup
 	const supplierCacheKey = `products:carteira:${user.companyId}:${scopeKey}`;
-	interface CompareSupplierProduct {
+	interface CompareSupplierProduct extends OfferFields {
 		id: string;
 		sku: string | null;
 		code: string | null;
@@ -181,13 +186,15 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 	}
 	interface SupplierGroup {
 		supplier: CompareSupplierProduct["company"];
-		products: Array<{
-			id: string;
-			sku: string | null;
-			code: string | null;
-			name: string;
-			price: number | null;
-		}>;
+		products: Array<
+			OfferFields & {
+				id: string;
+				sku: string | null;
+				code: string | null;
+				name: string;
+				price: number | null;
+			}
+		>;
 	}
 
 	let supplierProducts: CompareSupplierProduct[] =
@@ -213,6 +220,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 							category: true,
 							unit: true,
 							companyId: true,
+							...offerFieldsSelect,
 							company: {
 								select: {
 									id: true,
@@ -273,6 +281,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
 					code: product.code,
 					name: product.name,
 					price: product.price,
+					...pickOfferFields(product),
 				});
 				return acc;
 			},

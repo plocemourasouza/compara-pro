@@ -1,6 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import {
+	packFieldsSelect,
+	pickPackFields,
+} from "@/lib/services/catalog-link/product-fields";
 import { acceptedAmount } from "@/lib/services/pre-order-rules";
 import { representativeReadsPreOrder } from "@/lib/services/pre-order-scope";
 
@@ -22,7 +26,14 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 				items: {
 					where: { deletedAt: null },
 					include: {
-						product: { select: { name: true, sku: true, code: true } },
+						product: {
+							select: {
+								name: true,
+								sku: true,
+								code: true,
+								...packFieldsSelect,
+							},
+						},
 					},
 				},
 			},
@@ -77,6 +88,7 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
 					name: i.product.name,
 					sku: i.product.sku,
 					code: i.product.code,
+					...pickPackFields(i.product),
 					quantity: i.quantity,
 					price: i.price,
 					totalPrice: i.totalPrice,

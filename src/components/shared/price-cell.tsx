@@ -1,4 +1,6 @@
 import { Check } from "lucide-react";
+import { PromoCondition } from "@/components/shared/product-identity";
+import { formatPromoCondition } from "@/lib/catalog-link-display";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -41,21 +43,27 @@ export function PriceOffer({
 	best,
 	selected = false,
 	onSelect,
+	promoMinQuantity,
+	promoLabel,
 }: {
 	price: number;
 	supplierName: string;
 	best: boolean;
 	selected?: boolean;
 	onSelect?: () => void;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
 }) {
 	const name = best
 		? `${formatCurrency(price)}, menor preço de ${supplierName}`
 		: `${formatCurrency(price)} de ${supplierName}`;
 	const pressed = selected ? ", oferta escolhida" : "";
+	const promo = formatPromoCondition(promoMinQuantity, promoLabel);
+	const condition = promo ? `, ${promo.replace("A partir", "a partir")}` : "";
 	return (
 		<button
 			type="button"
-			aria-label={`${name}${pressed}`}
+			aria-label={`${name}${pressed}${condition}`}
 			aria-pressed={selected}
 			onClick={onSelect}
 			className={cn(
@@ -73,6 +81,7 @@ export function PriceOffer({
 					Melhor
 				</span>
 			)}
+			<PromoCondition minQuantity={promoMinQuantity} label={promoLabel} />
 		</button>
 	);
 }

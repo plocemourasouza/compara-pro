@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { uploadSourceSelect } from "@/lib/services/catalog-link/product-fields";
 
 export async function GET(request: NextRequest) {
 	try {
@@ -65,6 +66,7 @@ export async function GET(request: NextRequest) {
 					errorRows: true,
 					uploadedAt: true,
 					processedAt: true,
+					...uploadSourceSelect,
 					company: { select: { id: true, name: true } },
 					uploadedBy: { select: { name: true } },
 				},

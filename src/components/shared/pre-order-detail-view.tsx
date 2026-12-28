@@ -11,6 +11,7 @@ import {
 	type PreOrder,
 	type PreOrderItem,
 } from "@/components/shared/pre-order-table";
+import { ProductIdentity } from "@/components/shared/product-identity";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -274,14 +275,18 @@ export function PreOrderDetailView({
 											{items.map((item) => (
 												<TableRow key={item.id}>
 													<TableCell>
-														<div className="font-medium text-foreground">
-															{item.name}
-														</div>
-														{(item.sku || item.code) && (
-															<div className="font-mono text-xs text-muted-foreground">
-																{item.sku || item.code}
-															</div>
-														)}
+														<ProductIdentity
+															name={item.name}
+															brand={item.brand}
+															packaging={item.packaging}
+															imageUrl={item.imageUrl}
+														>
+															{(item.sku || item.code) && (
+																<span className="block font-mono text-xs text-muted-foreground">
+																	{item.sku || item.code}
+																</span>
+															)}
+														</ProductIdentity>
 													</TableCell>
 													<TableCell className="text-right tabular-nums">
 														{item.quantity}

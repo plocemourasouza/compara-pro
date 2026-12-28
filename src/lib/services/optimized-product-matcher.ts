@@ -8,6 +8,11 @@ import type { Prisma } from "@/generated/prisma";
 import { cache, cached, PriceCompareCache } from "@/lib/cache";
 import { prisma } from "@/lib/db";
 import { AppError, ErrorFactory } from "@/lib/errors";
+import {
+	type OfferFields,
+	offerFieldsSelect,
+	pickOfferFields,
+} from "@/lib/services/catalog-link/product-fields";
 import { computeBestPriceTotal } from "./comparison-totals";
 import {
 	jaccardSimilarity,
@@ -45,7 +50,7 @@ export interface SupplierRow {
 }
 
 /** Supplier product enriched with supplier info */
-export interface SupplierProductRow extends UploadedProductRow {
+export interface SupplierProductRow extends UploadedProductRow, OfferFields {
 	supplier: SupplierRow;
 	uploadId: string;
 }
@@ -486,6 +491,7 @@ export class OptimizedProductMatcher {
 					unit: true,
 					quantity: true,
 					lastUploadId: true,
+					...offerFieldsSelect,
 					company: { select: { id: true, name: true, type: true } },
 				},
 			});
@@ -500,6 +506,7 @@ export class OptimizedProductMatcher {
 				category: product.category,
 				unit: product.unit,
 				quantity: product.quantity,
+				...pickOfferFields(product),
 				supplier: product.company,
 				uploadId: product.lastUploadId ?? "",
 			}));
@@ -893,6 +900,7 @@ export class OptimizedProductMatcher {
 											category: true,
 											unit: true,
 											quantity: true,
+											...offerFieldsSelect,
 										},
 									},
 									supplierCompany: {
@@ -1161,6 +1169,7 @@ export class OptimizedProductMatcher {
 					category: true,
 					unit: true,
 					quantity: true,
+					...offerFieldsSelect,
 					company: {
 						select: {
 							id: true,
@@ -1182,6 +1191,7 @@ export class OptimizedProductMatcher {
 				category: product.category,
 				unit: product.unit,
 				quantity: product.quantity,
+				...pickOfferFields(product),
 				supplier: product.company,
 			}));
 		} catch (error) {

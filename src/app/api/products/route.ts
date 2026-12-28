@@ -152,7 +152,10 @@ export async function GET(request: NextRequest) {
 			return NextResponse.json({ products: enriched });
 		}
 
-		return NextResponse.json({ products });
+		// Buyers do not get `sourceUrl`: a link taken from a remote document.
+		return NextResponse.json({
+			products: products.map(({ sourceUrl: _link, ...product }) => product),
+		});
 	} catch (error) {
 		console.error("GET /api/products error:", error);
 		return NextResponse.json(

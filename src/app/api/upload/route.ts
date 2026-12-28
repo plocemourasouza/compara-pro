@@ -7,6 +7,8 @@ import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
 import { FileProcessor } from "@/lib/services/file-processor";
+import { ImportInProgressError } from "@/lib/services/supplier-import-guard";
+import { assertCanUploadForSupplier } from "@/lib/upload-supplier-access";
 import {
 	columnMappingSchema,
 	uploadFileSchema,
@@ -39,35 +41,10 @@ export async function POST(request: NextRequest) {
 			const supplierCompanyId = formData.get("supplierCompanyId") as
 				| string
 				| null;
-			if (!supplierCompanyId) {
-				return NextResponse.json(
-					{ error: "Selecione um fornecedor" },
-					{ status: 403 },
-				);
-			}
-			if (user.area === "REPRESENTATIVE") {
-				// Representante só pode enviar para fornecedores que representa.
-				const ids = await getRepresentedSupplierIds(user);
-				if (!ids.includes(supplierCompanyId)) {
-					return NextResponse.json(
-						{ error: "Selecione um fornecedor que você representa" },
-						{ status: 403 },
-					);
-				}
-			} else {
-				// Admin pode enviar a lista de qualquer fornecedor existente.
-				const supplier = await prisma.company.findFirst({
-					where: { id: supplierCompanyId, type: "SUPPLIER", deletedAt: null },
-					select: { id: true },
-				});
-				if (!supplier) {
-					return NextResponse.json(
-						{ error: "Fornecedor inválido" },
-						{ status: 403 },
-					);
-				}
-			}
-			ownerCompanyId = supplierCompanyId;
+			ownerCompanyId = await assertCanUploadForSupplier(
+				user,
+				supplierCompanyId,
+			);
 		} else if (user.area === "CLIENT" && uploadType === "CLIENT_REQUIREMENTS") {
 			validUploadType = "CLIENT_REQUIREMENTS";
 			if (!user.company) {
@@ -131,6 +108,13 @@ export async function POST(request: NextRequest) {
 		});
 	} catch (error) {
 		console.error("Upload error:", error);
+
+		if (error instanceof ImportInProgressError) {
+			return NextResponse.json(
+				{ error: error.message },
+				{ status: error.status },
+			);
+		}
 
 		if (error instanceof AuthError) {
 			return NextResponse.json(
@@ -221,6 +205,9 @@ export async function GET(request: NextRequest) {
 			priceChangeIndicator: upload.priceChangeIndicator,
 			uploadedAt: upload.uploadedAt,
 			processedAt: upload.processedAt,
+			sourceUrl: upload.sourceUrl,
+			validFrom: upload.validFrom,
+			validTo: upload.validTo,
 			preview: upload.products.slice(0, 5), // Show first 5 products
 		});
 	} catch (error) {

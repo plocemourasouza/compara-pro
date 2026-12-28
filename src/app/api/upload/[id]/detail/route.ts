@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds, ownsUploadCompany } from "@/lib/auth-scope";
 import { getCurrentUser } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { productFieldsSelect } from "@/lib/services/catalog-link/product-fields";
 import { storedUploadErrors } from "@/lib/upload-row-error";
 
 export async function GET(
@@ -68,6 +69,7 @@ export async function GET(
 							price: true,
 							category: true,
 							unit: true,
+							...productFieldsSelect,
 						},
 					})
 				: stagingProducts;

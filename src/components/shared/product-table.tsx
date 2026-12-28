@@ -2,10 +2,17 @@
 
 import type { ColumnDef } from "@tanstack/react-table";
 import { Trash2, TrendingDown, TrendingUp } from "lucide-react";
+import { CatalogSourceLink } from "@/components/shared/catalog-source-link";
 import type { DetailSection } from "@/components/shared/entity-detail-modal";
 import { HintTooltip } from "@/components/shared/hint-tooltip";
+import {
+	ProductIdentity,
+	PromoCondition,
+} from "@/components/shared/product-identity";
+import { ProductThumb } from "@/components/shared/product-thumb";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatPromoCondition } from "@/lib/catalog-link-display";
 import { formatters } from "@/lib/utils/masks";
 
 export interface Product {
@@ -17,6 +24,13 @@ export interface Product {
 	description?: string;
 	category?: string;
 	unit?: string;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	packQuantity?: number | null;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
+	sourceUrl?: string | null;
 	company: { id: string; name: string; type: string };
 	/** Faz parte da lista vigente do fornecedor. */
 	isActive?: boolean;
@@ -87,7 +101,12 @@ export function getProductColumns({
 				);
 			},
 			cell: ({ row }) => (
-				<span className="font-medium">{row.original.name}</span>
+				<ProductIdentity
+					name={row.original.name}
+					brand={row.original.brand}
+					packaging={row.original.packaging}
+					imageUrl={row.original.imageUrl}
+				/>
 			),
 		},
 		{
@@ -115,7 +134,17 @@ export function getProductColumns({
 			accessorKey: "price",
 			header: "Preço",
 			cell: ({ row }) =>
-				row.original.price ? formatters.currency(row.original.price) : "-",
+				row.original.price ? (
+					<>
+						{formatters.currency(row.original.price)}
+						<PromoCondition
+							minQuantity={row.original.promoMinQuantity}
+							label={row.original.promoLabel}
+						/>
+					</>
+				) : (
+					"-"
+				),
 		},
 		...(showCompany ? [variationColumn] : []),
 		{
@@ -181,6 +210,14 @@ export const productDetailSections: DetailSection<Product>[] = [
 	{
 		title: "Dados do Produto",
 		fields: [
+			{
+				label: "Imagem",
+				full: true,
+				value: (p) =>
+					p.imageUrl ? (
+						<ProductThumb src={p.imageUrl} name={p.name} size="lg" />
+					) : null,
+			},
 			{ label: "Nome", value: (p) => p.name },
 			{ label: "SKU", value: (p) => p.sku },
 			{ label: "Código", value: (p) => p.code },
@@ -188,7 +225,22 @@ export const productDetailSections: DetailSection<Product>[] = [
 				label: "Preço",
 				value: (p) => (p.price ? formatters.currency(p.price) : ""),
 			},
+			{
+				label: "Condição do preço",
+				value: (p) =>
+					formatPromoCondition(p.promoMinQuantity, p.promoLabel) ?? "",
+			},
 			{ label: "Unidade", value: (p) => p.unit },
+			{ label: "Marca", value: (p) => p.brand },
+			{ label: "Embalagem", value: (p) => p.packaging },
+			{ label: "Unidades por caixa", value: (p) => p.packQuantity },
+			{
+				label: "Origem",
+				value: (p) =>
+					p.sourceUrl ? (
+						<CatalogSourceLink url={p.sourceUrl} label="Ver no catálogo" />
+					) : null,
+			},
 			{ label: "Categoria", value: (p) => p.category },
 			{ label: "Descrição", value: (p) => p.description, full: true },
 		],

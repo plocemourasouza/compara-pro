@@ -56,6 +56,8 @@ interface ProductFormProps {
 	/** Where to return after submit / cancel. */
 	listHref: string;
 	defaultValues?: Partial<ProductFormValues>;
+	/** Read-only block under the editable fields. */
+	catalogInfo?: React.ReactNode;
 }
 
 const EMPTY_DEFAULTS: ProductFormValues = {
@@ -77,6 +79,7 @@ export function ProductForm({
 	companies = [],
 	listHref,
 	defaultValues,
+	catalogInfo,
 }: ProductFormProps) {
 	const router = useRouter();
 	const isEdit = mode === "edit";
@@ -328,6 +331,8 @@ export function ProductForm({
 							/>
 						</CardContent>
 					</Card>
+
+					{catalogInfo}
 
 					<Separator />
 

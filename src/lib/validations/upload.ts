@@ -83,6 +83,14 @@ export const columnMappingSchema = z.object({
 	quantity: z.string().optional(), // For client requirements
 });
 
+// Import of a supplier price list from a catalog link
+export const catalogLinkRequestSchema = z.object({
+	url: z.string().trim().min(1).max(2048),
+	supplierCompanyId: z.string().min(1),
+	/** Count shown by the preview; the import refuses a catalog that changed. */
+	expectedProducts: z.number().int().positive().optional(),
+});
+
 export type UploadFileData = z.infer<typeof uploadFileSchema>;
 export type SupplierProduct = z.infer<typeof supplierProductSchema>;
 export type ClientRequirement = z.infer<typeof clientRequirementSchema>;

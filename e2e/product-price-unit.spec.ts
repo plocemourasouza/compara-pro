@@ -16,7 +16,12 @@ test("editar produto mostra preço em moeda e unidade em maiúsculo", {
 		page.locator('tbody button[aria-label="Excluir produto"]').first(),
 	).toBeVisible({ timeout: 15_000 });
 
-	await page.locator("tbody tr").first().click();
+	// Produto do seed, que tem unidade. A primeira linha da lista depende do que
+	// foi importado por último (listas vindas de link de catálogo não têm unidade).
+	await page.getByPlaceholder("Buscar produtos...").fill("Parafuso M6");
+	const seedRow = page.locator("tbody tr").filter({ hasText: "Parafuso M6" });
+	await expect(seedRow.first()).toBeVisible({ timeout: 15_000 });
+	await seedRow.first().click();
 	const dialog = page.getByRole("dialog");
 	await expect(dialog).toBeVisible();
 	await dialog.getByRole("button", { name: /editar/i }).click();

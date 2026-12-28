@@ -2,6 +2,8 @@
 
 import { Building2, Package, Search } from "lucide-react";
 import { useEffect, useState } from "react";
+import { PromoCondition } from "@/components/shared/product-identity";
+import { ProductThumb } from "@/components/shared/product-thumb";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +14,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { formatPackInfo } from "@/lib/catalog-link-display";
 
 interface Product {
 	id: string;
@@ -22,6 +25,11 @@ interface Product {
 	description?: string;
 	category?: string;
 	unit?: string;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
 	supplier: {
 		id: string;
 		name: string;
@@ -189,8 +197,16 @@ export default function ManualMatchDialog({
 									onClick={() => setSelectedProduct(product.id)}
 								>
 									<div className="flex justify-between items-start">
+										<ProductThumb
+											src={product.imageUrl}
+											name={product.name}
+											className="mr-3"
+										/>
 										<div className="flex-1 mr-4">
 											<h4 className="font-semibold">{product.name}</h4>
+											<p className="text-xs text-muted-foreground">
+												{formatPackInfo(product.brand, product.packaging)}
+											</p>
 											<div className="flex items-center gap-2 mt-1">
 												<Building2 className="h-4 w-4 text-muted-foreground" />
 												<span className="text-sm text-muted-foreground">
@@ -220,6 +236,10 @@ export default function ManualMatchDialog({
 												<p className="font-bold text-lg text-foreground">
 													{formatCurrency(product.price)}
 												</p>
+												<PromoCondition
+													minQuantity={product.promoMinQuantity}
+													label={product.promoLabel}
+												/>
 												{product.unit && (
 													<p className="text-xs text-muted-foreground">
 														por {product.unit}

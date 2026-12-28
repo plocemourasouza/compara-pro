@@ -1,9 +1,11 @@
 import { notFound, redirect } from "next/navigation";
+import { CatalogInfoCard } from "@/components/shared/catalog-info-card";
 import { ProductForm } from "@/components/shared/product-form";
 import { dashboardForArea } from "@/lib/area";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { getCurrentUser } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { productFieldsSelect } from "@/lib/services/catalog-link/product-fields";
 import type { ProductFormValues } from "@/lib/validations/product";
 
 export default async function EditSupplierProductPage({
@@ -36,6 +38,7 @@ export default async function EditSupplierProductPage({
 			category: true,
 			unit: true,
 			companyId: true,
+			...productFieldsSelect,
 		},
 	});
 
@@ -80,6 +83,7 @@ export default async function EditSupplierProductPage({
 			companies={companies}
 			listHref="/supplier/products"
 			defaultValues={defaultValues}
+			catalogInfo={<CatalogInfoCard {...product} />}
 		/>
 	);
 }

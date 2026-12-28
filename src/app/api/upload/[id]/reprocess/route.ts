@@ -34,6 +34,17 @@ export async function POST(
 			return NextResponse.json({ error: "Acesso negado" }, { status: 403 });
 		}
 
+		// The stub below only flips the status; a link import has no file to redo.
+		if (upload.sourceUrl) {
+			return NextResponse.json(
+				{
+					error:
+						"Importações por link não podem ser reprocessadas. Importe o link novamente.",
+				},
+				{ status: 400 },
+			);
+		}
+
 		if (upload.status !== "FAILED") {
 			return NextResponse.json(
 				{ error: "Apenas uploads com falha podem ser reprocessados" },

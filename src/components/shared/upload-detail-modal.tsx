@@ -4,6 +4,11 @@ import { Clock, ListTree, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { CatalogSourceLink } from "@/components/shared/catalog-source-link";
+import {
+	ProductIdentity,
+	PromoCondition,
+} from "@/components/shared/product-identity";
 import {
 	formatFileSize,
 	getStatusLabel,
@@ -31,6 +36,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { formatValidity } from "@/lib/catalog-link-display";
 import { formatters } from "@/lib/utils/masks";
 
 interface UploadDetailModalProps {
@@ -172,6 +178,28 @@ export function UploadDetailModal({
 											label="Upload"
 											value={formatters.datetime(detail.uploadedAt)}
 										/>
+										{detail.sourceUrl && (
+											<>
+												<Info
+													label="Origem"
+													value={
+														<span className="inline-flex items-center gap-2">
+															<Badge variant="secondary">Link</Badge>
+															<CatalogSourceLink url={detail.sourceUrl} />
+														</span>
+													}
+												/>
+												{formatValidity(detail.validFrom, detail.validTo) && (
+													<Info
+														label="Validade"
+														value={formatValidity(
+															detail.validFrom,
+															detail.validTo,
+														)}
+													/>
+												)}
+											</>
+										)}
 										{detail.processedAt && (
 											<Info
 												label="Processado"
@@ -238,13 +266,28 @@ export function UploadDetailModal({
 														<TableCell className="font-mono text-xs text-muted-foreground">
 															{product.sku || product.code || "—"}
 														</TableCell>
-														<TableCell className="font-medium">
-															{product.name}
+														<TableCell>
+															{detail.uploadType === "SUPPLIER_PRODUCTS" ? (
+																<ProductIdentity
+																	name={product.name}
+																	brand={product.brand}
+																	packaging={product.packaging}
+																	imageUrl={product.imageUrl}
+																/>
+															) : (
+																<span className="font-medium">
+																	{product.name}
+																</span>
+															)}
 														</TableCell>
 														<TableCell className="text-right tabular-nums">
 															{product.price
 																? formatters.currency(product.price)
 																: "—"}
+															<PromoCondition
+																minQuantity={product.promoMinQuantity}
+																label={product.promoLabel}
+															/>
 														</TableCell>
 														<TableCell className="text-muted-foreground">
 															{product.category || "—"}
@@ -345,7 +388,8 @@ export function UploadDetailModal({
 							Ver todos os itens
 						</Button>
 					)}
-					{canReprocess && detail?.status === "FAILED" && (
+					{/* Reprocessing does not download a link again. */}
+					{canReprocess && detail?.status === "FAILED" && !detail.sourceUrl && (
 						<Button onClick={handleReprocess} disabled={reprocessing}>
 							<RefreshCw
 								className={`mr-2 h-4 w-4 ${reprocessing ? "animate-spin" : ""}`}

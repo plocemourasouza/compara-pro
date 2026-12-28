@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getRepresentedSupplierIds } from "@/lib/auth-scope";
 import { AuthError, requireAuth } from "@/lib/auth-server";
 import { prisma } from "@/lib/db";
+import { productFieldsSelect } from "@/lib/services/catalog-link/product-fields";
 import { updateProductSchema } from "@/lib/validations/product";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -15,6 +16,7 @@ const productSelect = {
 	description: true,
 	category: true,
 	unit: true,
+	...productFieldsSelect,
 	companyId: true,
 	company: { select: { id: true, name: true, type: true } },
 } as const;

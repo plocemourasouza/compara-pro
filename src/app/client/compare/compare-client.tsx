@@ -98,6 +98,11 @@ interface SupplierProduct {
 	name: string;
 	sku?: string;
 	code?: string;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
 }
 
 interface SupplierInfo {
@@ -407,6 +412,20 @@ export default function CompareClient({
 			(o) => !hidden.has(o.supplierId),
 		);
 		const winner = bestVisibleOffer(offers, new Set(), shownIds);
+		const catalogOffers = offers.map((offer) => {
+			const found = match.supplierMatches.find(
+				(item) =>
+					item.supplier.id === offer.supplierId && item.price === offer.price,
+			)?.product;
+			return {
+				...offer,
+				brand: found?.brand,
+				imageUrl: found?.imageUrl,
+				packaging: found?.packaging,
+				promoMinQuantity: found?.promoMinQuantity,
+				promoLabel: found?.promoLabel,
+			};
+		});
 		return {
 			id: match.id,
 			name: product.name,
@@ -415,7 +434,7 @@ export default function CompareClient({
 				selection?.quantity ??
 				(product.quantity && product.quantity > 0 ? product.quantity : 1),
 			included: selection?.included ?? false,
-			offers,
+			offers: catalogOffers,
 			winnerSupplierId: winner?.supplierId,
 			selectedSupplierId: selection?.supplierId,
 			unmatched: match.supplierMatches.length === 0,

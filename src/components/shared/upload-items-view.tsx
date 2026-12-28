@@ -4,9 +4,16 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { ArrowLeft, Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { CatalogSourceLink } from "@/components/shared/catalog-source-link";
+import {
+	ProductIdentity,
+	PromoCondition,
+} from "@/components/shared/product-identity";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
+import { formatValidity } from "@/lib/catalog-link-display";
 import { formatters } from "@/lib/utils/masks";
 
 interface UploadInfo {
@@ -17,6 +24,9 @@ interface UploadInfo {
 	totalRows: number;
 	company?: { name: string } | null;
 	uploadedBy?: { name: string } | null;
+	sourceUrl?: string | null;
+	validFrom?: string | null;
+	validTo?: string | null;
 }
 
 interface UploadItem {
@@ -29,6 +39,11 @@ interface UploadItem {
 	category?: string | null;
 	unit?: string | null;
 	quantity?: number | null;
+	brand?: string | null;
+	imageUrl?: string | null;
+	packaging?: string | null;
+	promoMinQuantity?: number | null;
+	promoLabel?: string | null;
 }
 
 interface UploadItemsViewProps {
@@ -84,17 +99,33 @@ export function UploadItemsView({ uploadId, backHref }: UploadItemsViewProps) {
 			{
 				accessorKey: "name",
 				header: "Nome",
-				cell: ({ row }) => (
-					<span className="font-medium">{row.original.name}</span>
-				),
+				cell: ({ row }) =>
+					isRequirements ? (
+						<span className="font-medium">{row.original.name}</span>
+					) : (
+						<ProductIdentity
+							name={row.original.name}
+							brand={row.original.brand}
+							packaging={row.original.packaging}
+							imageUrl={row.original.imageUrl}
+						/>
+					),
 			},
 			{
 				accessorKey: "price",
 				header: "Preço",
 				cell: ({ row }) =>
-					row.original.price != null
-						? formatters.currency(row.original.price)
-						: "—",
+					row.original.price != null ? (
+						<>
+							{formatters.currency(row.original.price)}
+							<PromoCondition
+								minQuantity={row.original.promoMinQuantity}
+								label={row.original.promoLabel}
+							/>
+						</>
+					) : (
+						"—"
+					),
 			},
 		];
 		if (isRequirements) {
@@ -151,6 +182,13 @@ export function UploadItemsView({ uploadId, backHref }: UploadItemsViewProps) {
 							{upload.uploadedBy?.name ? ` · ${upload.uploadedBy.name}` : ""} ·{" "}
 							{upload.totalRows} linha(s)
 						</p>
+					)}
+					{upload?.sourceUrl && (
+						<div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+							<Badge variant="secondary">Link</Badge>
+							<span>{formatValidity(upload.validFrom, upload.validTo)}</span>
+							<CatalogSourceLink url={upload.sourceUrl} />
+						</div>
 					)}
 				</div>
 			</div>

@@ -82,3 +82,14 @@
 - 🐛 WebKit transforma requisição abortada pela navegação em `pageerror`; `networkidle` retorna cedo após navegação client-side. Esperar a rede assentar (sem requisição pendente por 500 ms) antes do próximo `goto`.
 - ⚡ Cache em memória: chave precisa do escopo de quem lê (comprador + fornecedores), senão oferta de fornecedor desvinculado sobrevive minutos. Invalidação vale só para a instância atual.
 - 🧠 Guarda de "banco local" por regex aceita `?host=remoto`; interpretar a URL e recusar `host`/`hostaddr`/`port` na query (`scripts/lib/local-db.cjs`).
+
+## Importação de lista por link de catálogo (2026-12-28)
+
+- 📐 Catálogo Isthmus (D-Mix) é HTML estático: leitor fixo por regex em `src/lib/services/catalog-link/`, sem IA e sem navegador. Cada plataforma nova = um leitor novo + um host na lista permitida.
+- 🔒 Download de URL informada pelo usuário: só `https`, host exato na lista, caminho `/marketingcatalogo/*.html`, sem redirecionamento, 20 s, 10 MB, `</html>` obrigatório. Autorização (papel + fornecedor representado) antes de qualquer download.
+- 🔒 `imageUrl` só de hosts permitidos; `sourceUrl` (página do produto) pode apontar para qualquer site `https`, então não vai para o comprador.
+- 🐛 Promoção "a partir de N itens" vinha gravada no produto e sobrevivia a uma planilha posterior com preço novo. A planilha agora zera `promoMinQuantity`/`promoLabel`.
+- 🐛 Importação por link e por planilha do mesmo fornecedor ao mesmo tempo duplicavam códigos: trava por fornecedor (`pg_try_advisory_xact_lock`) + recusa 409 se houver envio `PROCESSING` recente.
+- 🧠 Prévia e importação baixam o catálogo duas vezes; a tela envia `expectedProducts` e o servidor recusa (409) se o total mudou.
+- 🧠 Lista vinda de link não tem `unit`. O spec `product-price-unit` abria a primeira linha da lista do admin e quebrou com o catálogo no banco; passou a buscar o produto do seed pelo nome. Asserções inalteradas.
+- ⚡ 2.260 produtos: pré-carga por código em blocos + `createMany` + atualização em lote, uma transação. Importação real local: ~0,6 s.
